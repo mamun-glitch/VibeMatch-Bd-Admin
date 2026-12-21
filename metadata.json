@@ -1,0 +1,6 @@
+{
+  "name": "VibeMatch BD",
+  "description": "AI-moderated stranger-to-stranger text, voice, and video platform connecting Bangladeshis worldwide aged 18+ with live verification and mutual friendships. Founded by Pranto Sarder.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

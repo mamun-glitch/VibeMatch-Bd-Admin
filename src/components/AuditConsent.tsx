@@ -1,0 +1,43 @@
+import { useState } from 'react';
+import { ShieldCheck } from 'lucide-react';
+import type { VisitorPublicProfile } from '../../shared/types';
+import { api } from '../lib/api';
+
+export function AuditConsent({onAccepted,onDecline}:{onAccepted:(p:VisitorPublicProfile)=>void;onDecline:()=>void}){
+  const [checked,setChecked]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  async function accept(){
+    if(!checked||busy)return;
+    setBusy(true);setError('');
+    try{const r=await api.setTextReviewConsent(true);onAccepted(r.profile);}
+    catch(e){setError(e instanceof Error?e.message:'Unable to save your consent. Try again.');}
+    finally{setBusy(false);}
+  }
+  return <section className="mx-auto my-8 max-w-xl space-y-5 rounded-2xl border border-[var(--color-line)] bg-[var(--color-surface)] p-6 sm:p-8">
+    <ShieldCheck className="h-9 w-9 text-[var(--color-brand)]"/>
+    <h1 className="font-display text-2xl font-bold">VibeMatch Safety Audit</h1>
+    <p className="text-sm leading-relaxed text-[var(--color-ink-secondary)]">Your stranger text chats may be monitored by authorized VibeMatch BD administrators when a safety review is required. By agreeing, you allow them to review new messages without a separate permission popup each time.</p>
+    <ul className="list-disc space-y-2 pl-5 text-sm leading-relaxed text-[var(--color-ink-secondary)]">
+      <li>A visible notice will appear during a review. It lasts up to 10 minutes and you can stop it at any time.</li>
+      <li>Administrators record a reason and audit history. Earlier messages are not included in live review.</li>
+      <li>If further verification is required, an administrator may request a fresh camera selfie. Camera activation needs your permission. Private audio and video calls are not monitored or recorded.</li>
+      <li>You can withdraw your consent in Live Chat. You must agree to this policy to use stranger matching.</li>
+    </ul>
+    <label className="flex items-start gap-3 rounded-lg border border-[var(--color-line)] p-4 text-sm"><input type="checkbox" checked={checked} disabled={busy} onChange={e=>setChecked(e.target.checked)} className="mt-1 h-4 w-4 accent-[var(--color-brand)]"/><span>I have read and agree to the VibeMatch Safety Audit policy.</span></label>
+    {error&&<p role="alert" className="text-sm text-[var(--color-danger)]">{error}</p>}
+    <div className="flex flex-wrap gap-3"><button type="button" disabled={!checked||busy} onClick={()=>void accept()} className="flex-1 rounded-lg bg-[var(--color-brand)] px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy?'Saving…':'Agree & continue'}</button><button type="button" disabled={busy} onClick={onDecline} className="rounded-lg border border-[var(--color-line)] px-4 py-3 text-sm">Decline & go home</button></div>
+  </section>;
+}
+export function AuditPolicyStatus({onWithdraw}:{onWithdraw:(p:VisitorPublicProfile)=>void}){
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  async function withdraw(){
+    if(busy||!window.confirm('Withdraw audit consent? This ends your current stranger chat or queue and pauses matching until you agree again.'))return;
+    setBusy(true);setError('');
+    try{const r=await api.setTextReviewConsent(false);onWithdraw(r.profile);}
+    catch(e){setError(e instanceof Error?e.message:'Unable to withdraw consent.');}
+    finally{setBusy(false);}
+  }
+  return <section className="mx-auto my-3 flex max-w-6xl flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-4 py-2 text-xs text-[var(--color-ink-secondary)]"><span>VibeMatch Safety Audit consent accepted · Stranger text review only</span><button disabled={busy} onClick={()=>void withdraw()} className="underline disabled:opacity-50">Withdraw consent</button>{error&&<p role="alert" className="w-full text-[var(--color-danger)]">{error}</p>}</section>;
+}

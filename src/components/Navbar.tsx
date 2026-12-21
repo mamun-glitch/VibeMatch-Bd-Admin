@@ -1,0 +1,139 @@
+import { Menu, X } from 'lucide-react';
+import { useState } from 'react';
+
+export type AppView = 'landing' | 'verify' | 'chat' | 'friends' | 'admin';
+
+interface NavbarProps {
+  currentView: AppView;
+  onNavigate: (view: AppView, anchor?: string) => void;
+  onStartMatching: () => void;
+  friendsCount: number;
+}
+
+export function Navbar({ currentView, onNavigate, onStartMatching, friendsCount }: NavbarProps) {
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const handleLink = (view: AppView, anchor?: string) => {
+    setMobileOpen(false);
+    onNavigate(view, anchor);
+  };
+
+  return (
+    <header className="sticky top-0 z-40 border-b border-[var(--color-line)] bg-[var(--color-canvas)]/95 backdrop-blur-sm">
+      <div className="mx-auto flex h-[72px] max-w-6xl items-center justify-between gap-6 px-4 sm:px-6">
+        {/* Zone 1: Signature brand logo */}
+        <button
+          type="button"
+          onClick={() => handleLink('landing')}
+          aria-label="VibeMatch BD Home"
+          className="inline-flex items-center shrink-0 hover:opacity-90 transition-opacity"
+        >
+          <img
+            src="/assets/aistudio/VibeMatch_BD_Signature_Logo_3ec6d2fd.png"
+            alt="VibeMatch BD"
+            className="h-11 w-[196px] sm:h-14 sm:w-[258px] object-cover object-center mix-blend-lighten"
+          />
+        </button>
+
+        {/* Zone 2: Concise single-line text nav links */}
+        <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[var(--color-ink-secondary)]">
+          <button
+            type="button"
+            onClick={() => handleLink('landing')}
+            className="whitespace-nowrap shrink-0 hover:text-[var(--color-ink)] transition-colors"
+          >
+            Home
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              onStartMatching();
+            }}
+            className={`whitespace-nowrap shrink-0 transition-colors ${
+              currentView === 'chat' || currentView === 'verify'
+                ? 'text-[var(--color-brand)] font-semibold'
+                : 'hover:text-[var(--color-ink)]'
+            }`}
+          >
+            Live Chat
+          </button>
+          <button
+            type="button"
+            onClick={() => handleLink('friends')}
+            className={`whitespace-nowrap shrink-0 transition-colors ${
+              currentView === 'friends'
+                ? 'text-[var(--color-brand)] font-semibold'
+                : 'hover:text-[var(--color-ink)]'
+            }`}
+          >
+            {friendsCount > 0 ? `Friends (${friendsCount})` : 'Friends'}
+          </button>
+        </nav>
+
+        {/* Zone 3: 1 primary action */}
+        <div className="flex items-center gap-3 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setMobileOpen(false);
+              onStartMatching();
+            }}
+            className="hidden sm:inline-flex items-center justify-center rounded-lg bg-[var(--color-brand)] px-4 py-2 text-sm font-medium text-white whitespace-nowrap shrink-0 hover:bg-[var(--color-brand-hover)] transition-colors"
+          >
+            Start Chatting
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileOpen((v) => !v)}
+            aria-label={mobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+            className="inline-flex md:hidden items-center justify-center rounded-lg p-2 text-[var(--color-ink)] hover:bg-[var(--color-surface-muted)]"
+          >
+            {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+        </div>
+      </div>
+
+      {mobileOpen && (
+        <div className="border-t border-[var(--color-line)] bg-[var(--color-surface)] px-6 py-4 md:hidden">
+          <nav className="flex flex-col gap-1 text-sm font-medium text-[var(--color-ink-secondary)]">
+            <button
+              type="button"
+              onClick={() => handleLink('landing')}
+              className="py-2.5 text-left hover:text-[var(--color-ink)]"
+            >
+              Home
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                onStartMatching();
+              }}
+              className="py-2.5 text-left hover:text-[var(--color-ink)]"
+            >
+              Live Chat
+            </button>
+            <button
+              type="button"
+              onClick={() => handleLink('friends')}
+              className="py-2.5 text-left hover:text-[var(--color-ink)]"
+            >
+              {friendsCount > 0 ? `Friends (${friendsCount})` : 'Friends'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMobileOpen(false);
+                onStartMatching();
+              }}
+              className="mt-2 w-full rounded-lg bg-[var(--color-brand)] px-4 py-2.5 text-center text-sm font-medium text-white"
+            >
+              Start Chatting
+            </button>
+          </nav>
+        </div>
+      )}
+    </header>
+  );
+}

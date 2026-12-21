@@ -1,0 +1,10 @@
+node_modules
+dist
+server.js
+data
+.env
+.env.*
+!.env.example
+.aistudio
+.git
+*.zip
