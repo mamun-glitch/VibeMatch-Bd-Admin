@@ -19,7 +19,7 @@ const port = probe.address().port;
 await new Promise(resolve => probe.close(resolve));
 const base = `http://127.0.0.1:${port}`;
 const testEmail = 'test-admin@example.invalid';
-const testToken = 'test-admin-token-'.repeat(4);
+const testToken = 'test-header.'+Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600})).toString('base64url')+'.test-signature';
 await fs.writeFile(path.join(work,'firebase-applet-config.json'), JSON.stringify({apiKey:'test-placeholder'}));
 await fs.writeFile(path.join(work,'mock-auth.mjs'), `
 const nativeFetch = globalThis.fetch;
@@ -619,7 +619,9 @@ try{
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.displayHandle,'নীলা');
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.textReviewConsentAccepted,true);
   assert.ok((await req('/api/admin/live-review-audit',{headers:auth})).data.audits.some(a=>a.id===reviewId&&a.endedAt));
-  assert.equal((await req('/api/support/messages',{cookie})).data.messages.at(-1).text,'Thanks, understood.');
+  assert.equal((await req('/api/support/messages',{cookie})).data.messages.length,0);
+  assert.ok(!(await req('/api/notices',{cookie})).data.notices.some(n=>n.messageId));
+  assert.equal((await req('/api/admin/support/'+id,{headers:auth})).data.messages.at(-1).text,'Thanks, understood.');
   assert.equal((await req('/api/admin/dashboard',{headers:auth})).data.trustReviews.find(r=>r.id===plus40.data.review.id).score,70);
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.trustScore,30);
   assert.ok((await req('/api/notices',{cookie})).data.notices.some(n=>n.kind==='trust'&&n.placement==='top'&&n.delta===40));
@@ -629,7 +631,7 @@ try{
   const disabled=await req('/api/session/bootstrap',{method:'POST',body:{}});
   assert.equal((await consent(disabled.cookie)).status,200);
   const disabledPending=await req('/api/verify/selfie',{method:'POST',cookie:disabled.cookie,body:payload});assert.equal(disabledPending.status,202);assert.equal(disabledPending.data.profile.provisionalChatAllowed,false);
-  console.log('PASS: persistent private support messages; pending access remains disabled after restart.');
+  console.log('PASS: admin support history persists without returning to the visitor inbox; pending access remains disabled after restart.');
   const afterRestart=await req(photoRoute,{headers:auth});assert.equal(afterRestart.status,200);assert.deepEqual(Buffer.from(afterRestart.data),original);
   const legacyReq=(await req('/api/admin/dashboard',{headers:auth})).data.verificationRequests.find(r=>r.visitorId===legacyId);
   assert.equal((await req('/api/admin/visitors/'+legacyId+'/photo?requestId='+legacyReq.requestId,{headers:auth})).status,200);
@@ -670,7 +672,7 @@ try{
   // nevertheless no private data or admin actions are allowed until verified.
   const throttledAuth={Authorization:'Bearer '+'provider-throttled-'.repeat(4)};
   const failedLookup=await req('/api/admin/dashboard',{headers:throttledAuth});
-  assert.equal(failedLookup.status,503);assert.equal(failedLookup.data.code,'ADMIN_AUTH_UNAVAILABLE');assert.equal(failedLookup.retryAfter,'22');
+  assert.equal(failedLookup.status,503);assert.equal(failedLookup.data.code,'ADMIN_AUTH_UNAVAILABLE');assert.equal(failedLookup.data.diagnosticCode,'FIREBASE_LOOKUP_RATE_LIMIT');assert.equal(failedLookup.retryAfter,'22');
   assert.equal(failedLookup.data.visitors,undefined);
   assert.equal((await req('/api/admin/config',{method:'PATCH',headers:throttledAuth,body:{maintenanceMode:true}})).status,503);
   assert.equal((await req('/api/admin/dashboard',{headers:{Authorization:'Bearer '+'provider-invalid-'.repeat(4)}})).status,401);

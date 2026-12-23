@@ -1,0 +1,225 @@
+// Advertisement API integration; synthetic admin identity only.
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { createHmac } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { once } from 'node:events';
+
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const work=await fs.mkdtemp(path.join(os.tmpdir(),'vm-concurrent-'));
+const probe=createServer();await new Promise(r=>probe.listen(0,'127.0.0.1',r));
+const port=probe.address().port;await new Promise(r=>probe.close(r));
+const email='test-admin@example.invalid', key='test-assurance-key-only-for-this-test-00000000';
+const token='test-header.'+Buffer.from(JSON.stringify({exp:Math.floor(Date.now()/1000)+3600})).toString('base64url')+'.test-signature';
+await fs.writeFile(path.join(work,'firebase-applet-config.json'),JSON.stringify({apiKey:'test-placeholder'}));
+await fs.writeFile(path.join(work,'mock-auth.mjs'),`const original=globalThis.fetch;globalThis.fetch=async(url,init)=>String(url).startsWith('https://identitytoolkit.googleapis.com/v1/accounts:lookup?')?Response.json({users:JSON.parse(init.body).idToken===${JSON.stringify(token)}?[{localId:'test-admin',email:${JSON.stringify(email)},emailVerified:true}]:[]}):original(url,init);`);
+await fs.mkdir(path.join(work,'server'));
+// Intentional isolated test double executed with Node; .py is just the expected
+// entrypoint suffix. Production script and classifier remain unchanged.
+await fs.writeFile(path.join(work,'server','selfie_screen.py'),"process.stdin.resume();process.stdin.on('end',()=>console.log('passed'));");
+const start=()=>spawn(process.execPath,['--import',pathToFileURL(path.join(work,'mock-auth.mjs')).href,path.join(root,'server.js')],{cwd:work,env:{...process.env,PORT:String(port),NODE_ENV:'production',ADMIN_ALLOWED_EMAILS:email,VISITOR_SESSION_SECRET:'test-session-secret-123456789',DATA_DIR:path.join(work,'data'),LOCAL_SELFIE_SCREEN:'false',LOCAL_SELFIE_PYTHON:process.execPath,VERIFICATION_ASSURANCE_SECRET:'',VERIFICATION_PROVIDER_URL:'',COUNTRY_IP_LOOKUP:'false'},stdio:['ignore','pipe','pipe']});
+let child=start(),logs='';
+const wire=()=>{child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);};wire();
+async function request(route,{method='GET',body,cookie='',admin=false}={}){
+  const r=await fetch('http://127.0.0.1:'+port+route,{method,headers:{'Content-Type':'application/json','X-Requested-With':'VibeMatch',...(cookie?{Cookie:cookie}:{}),...(admin?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});
+  return {status:r.status,data:r.headers.get('content-type')?.includes('application/json')?await r.json():await r.arrayBuffer(),cookie:r.headers.get('set-cookie')?.split(';')[0]};
+}
+
+async function ready(){for(let i=0;i<100;i++){try{if((await request('/api/health')).status===200)return;}catch{}await new Promise(r=>setTimeout(r,100));}throw Error('Test server did not start');}
+const admin=(route,method='GET',body)=>request('/api/admin/'+route,{method,body,admin:true});
+const config=body=>admin('config','PATCH',body);
+const publicNotices=()=>request('/api/platform/notices');
+const boot=(cookie='')=>request('/api/session/bootstrap',{method:'POST',cookie,body:{timezone:'Asia/Dhaka'}});
+try{
+ await ready();
+ assert.equal((await request('/api/admin/dashboard')).status,401);
+ const a=await boot(),cookie=a.cookie,id=a.data.profile.visitorId;assert.equal(a.status,200);
+ assert.equal((await boot(cookie)).data.profile.visitorId,id);
+ assert.equal((await config({newEntryDisabled:true})).status,200);
+ assert.equal((await boot()).status,503);assert.equal((await boot(cookie)).status,200);
+ assert.equal((await config({newEntryDisabled:false})).status,200);
+ assert.equal((await config({publicShutdown:true})).status,200);
+ assert.equal((await publicNotices()).data.closed,true);assert.equal((await boot()).status,503);
+ assert.equal((await admin('dashboard')).status,200);
+ assert.equal((await config({publicShutdown:false})).status,200);
+ const now=Date.now();assert.equal((await config({maintenanceWindow:{startsAt:now-500,endsAt:now+60000}})).status,200);
+ assert.equal((await publicNotices()).data.closed,true);assert.equal((await config({maintenanceWindow:null})).status,200);
+ assert.equal((await config({matchingPaused:true,textChatDisabled:true,supplementalPolicy:'Community courtesy rules'})).status,200);
+ assert.equal((await publicNotices()).data.supplementalPolicy,'Community courtesy rules');
+ const ann=await admin('announcements','POST',{text:'Maintenance update',emergency:true,startsAt:Date.now(),endsAt:Date.now()+60000});
+ assert.equal(ann.status,200);assert.equal((await publicNotices()).data.announcements.length,1);
+ assert.equal((await admin('announcements/'+ann.data.announcement.id,'DELETE')).status,200);assert.equal((await publicNotices()).data.announcements.length,0);
+ const consent=await request('/api/chat/text-review-consent',{method:'POST',cookie,body:{accepted:true,version:'2026-12-21-text-review-v1',entry:{gender:'prefer_not_to_say',localScreenConsent:false,adultConfirmed:true,retentionConfirmed:true}}});assert.equal(consent.status,200);assert.equal((await boot(cookie)).data.profile.entryAcceptance.gender,'prefer_not_to_say');
+ const image='data:image/png;base64,'+Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(180)]).toString('base64');
+ const submitted=await request('/api/verify/selfie',{method:'POST',cookie,body:{gender:'prefer_not_to_say',imageDataUrl:image,consentConfirmed:true,retentionConsentConfirmed:true,localScreenConsentConfirmed:false}});
+ assert.equal(submitted.status,202);
+ assert.equal((await admin('verifications/eligible','POST')).data.approved,0);
+ assert.equal((await admin('badges/'+id,'POST',{name:'Helpful',action:'assign',expiresAt:null})).status,404);
+ const verified=await admin('verifications/'+id,'PATCH',{requestId:submitted.data.profile.verificationRequestId,action:'approve',ageAssuranceConfirmed:true,displayName:'Test Visitor',reason:'Independent test fixture'});
+ assert.equal(verified.status,200);
+ assert.equal((await config({textChatDisabled:false})).status,200);
+ const vibePrefs=await request('/api/profile/vibe',{method:'PATCH',cookie,body:{avatar:'moon',interests:['music','books']}});assert.equal(vibePrefs.status,200);assert.equal((await config({textChatDisabled:true})).status,200);
+ assert.ok(verified.data.profile.badges.some(b=>b.name==='Verified'));
+ assert.equal((await admin('badges/'+id,'POST',{name:'Admin',action:'assign',expiresAt:null})).status,400);
+ const badgeNotices=async(c=cookie)=>(await request('/api/notices',{cookie:c})).data.notices.filter(n=>n.badgeReward);
+ const score=verified.data.profile.trustScore;
+ const initialExpiry=Date.now()+7*86400000;
+ const grant=await admin('badges/'+id,'POST',{name:'Helpful',action:'assign',expiresAt:initialExpiry});
+ assert.equal(grant.status,200);assert.equal(grant.data.awarded,true);
+ assert.deepEqual(grant.data.manualBadges.find(b=>b.name==='Helpful'),{name:'Helpful',source:'admin',expiresAt:initialExpiry});
+ const profile=(await boot(cookie)).data.profile;
+ assert.ok(profile.badges.some(b=>b.name==='Helpful'&&b.expiresAt===initialExpiry));assert.equal(profile.trustScore,score);
+ let rewards=await badgeNotices();assert.equal(rewards.length,1);
+ assert.equal(rewards[0].kind,'reward');assert.equal(rewards[0].placement,'top');assert.equal(rewards[0].delta,undefined);
+ assert.deepEqual(rewards[0].badgeReward,{name:'Helpful',expiresAt:initialExpiry});const rewardId=rewards[0].id;
+ const other=await boot();assert.equal((await badgeNotices(other.cookie)).length,0);
+ assert.equal((await request('/api/admin/badges/'+id,{method:'POST',cookie,body:{name:'Helpful',action:'remove',expiresAt:null}})).status,401);
+ const updatedExpiry=Date.now()+3*86400000;
+ const durationUpdate=await admin('badges/'+id,'POST',{name:'Helpful',action:'assign',expiresAt:updatedExpiry});
+ assert.equal(durationUpdate.status,200);assert.equal(durationUpdate.data.awarded,false);
+ rewards=await badgeNotices();assert.equal(rewards.length,1);assert.equal(rewards[0].id,rewardId);assert.equal(rewards[0].badgeReward.expiresAt,updatedExpiry);
+ const duplicate=await admin('badges/'+id,'POST',{name:'Helpful',action:'assign',expiresAt:updatedExpiry});
+ assert.equal(duplicate.data.changed,false);assert.equal((await badgeNotices()).length,1);
+ assert.equal((await admin('badges/'+id,'POST',{name:'Helpful',action:'remove',expiresAt:null})).status,200);
+ assert.ok(!(await boot(cookie)).data.profile.badges.some(b=>b.name==='Helpful'));assert.equal((await badgeNotices()).length,0);
+ assert.equal((await admin('badges/'+id,'POST',{name:'Early Member',action:'assign',expiresAt:Date.now()-1000})).status,400);
+ assert.equal((await admin('badges/'+id,'POST',{name:'Early Member',action:'assign',expiresAt:Date.now()+367*86400000})).status,400);
+ const short=await admin('badges/'+id,'POST',{name:'Early Member',action:'assign',expiresAt:Date.now()+1750});
+ assert.equal(short.status,200);assert.equal(short.data.awarded,true);
+ await new Promise(r=>setTimeout(r,1850));
+ assert.ok(!(await boot(cookie)).data.profile.badges.some(b=>b.name==='Early Member'));
+ assert.equal((await badgeNotices()).length,0);
+ const permanent=await admin('badges/'+id,'POST',{name:'Community Star',action:'assign',expiresAt:null});
+ assert.equal(permanent.data.awarded,true);
+ const permanentId=(await badgeNotices())[0].id;
+ assert.equal((await badgeNotices())[0].badgeReward.expiresAt,null);
+ const ad=(await admin('advertisements','POST',{title:'Scheduled test',message:'Community event',durationMinutes:3,startsAt:Date.now()+60000,allAudiencesConfirmed:true})).data.advertisements[0];
+ assert.equal((await request('/api/advertisements')).data.advertisements.length,0);
+ await admin('advertisements/'+ad.id,'PATCH',{action:'publish',durationMinutes:3,allAudiencesConfirmed:true});
+ assert.equal((await request('/api/advertisements')).data.advertisements.length,1);
+ assert.equal((await request('/api/advertisements/impression',{method:'POST',cookie,body:{ids:[ad.id]}})).status,200);
+ await request('/api/advertisements/impression',{method:'POST',cookie,body:{ids:[ad.id]}});
+ const stats=(await admin('advertisements')).data.advertisements[0];assert.equal(stats.impressions,1);assert.equal(stats.uniqueReach,1);
+ assert.equal((await admin('advertisements/'+ad.id,'PATCH',{action:'pause'})).status,200);assert.equal((await request('/api/advertisements')).data.advertisements.length,0);
+ assert.equal((await admin('advertisements/'+ad.id,'PATCH',{action:'resume'})).status,200);
+ // Both emergency and scheduled announcements must be cleared without touching ads.
+ const activeMessage=await admin('announcements','POST',{text:'MATCH TIME GUYS',emergency:true,startsAt:Date.now(),endsAt:Date.now()+86400000});
+ assert.equal(activeMessage.status,200);
+ assert.equal((await admin('announcements','POST',{text:'Scheduled notice',emergency:false,startsAt:Date.now()+60000,endsAt:Date.now()+120000})).status,200);
+ assert.equal((await publicNotices()).data.announcements.length,1);
+ assert.ok((await publicNotices()).data.serverNow>0);
+ assert.equal((await request('/api/admin/announcements/reset',{method:'POST',cookie,body:{confirm:'RESET_ALL_MESSAGES'}})).status,401);
+ assert.equal((await admin('announcements/reset','POST',{})).status,400);
+ assert.equal((await admin('dashboard')).data.control.announcements.length,2);
+ const snapshot=(await admin('dashboard')).data;
+ assert.ok(snapshot.control.health.memoryTotalGB>0);assert.ok(snapshot.control.audit.some(a=>a.path==='/api/admin/config'));assert.ok(snapshot.control.badgeHistory.length>=2);
+ const stopped=once(child,'close');child.kill();await stopped;child=start();wire();await ready();
+ const renewed=await boot(cookie);assert.equal(renewed.data.profile.visitorId,id);assert.equal(renewed.data.profile.verified,true);
+ assert.equal(renewed.data.profile.verificationStatus,'approved');assert.equal(renewed.data.profile.verifiedAt,verified.data.profile.verifiedAt);
+ assert.equal(renewed.data.profile.textReviewConsentAccepted,true);
+ assert.ok(renewed.data.profile.badges.some(b=>b.name==='Community Star'&&b.expiresAt===null));
+ assert.equal((await badgeNotices())[0].id,permanentId);
+ assert.equal((await request('/api/notices/dismiss',{method:'POST',cookie,body:{id:permanentId}})).status,200);
+ assert.equal((await badgeNotices()).length,0);
+ assert.equal((await admin('badges/'+id,'POST',{name:'Community Star',action:'remove',expiresAt:null})).status,200);
+ assert.ok(!(await boot(cookie)).data.profile.badges.some(b=>b.name==='Community Star'));
+ console.log('PASS: new badge reward, expiry updates without duplicate rewards, permanent grant and restart persistence, authorization, visitor isolation, expiration, removal and dismissal.');
+ const stranger=await boot();assert.equal(stranger.data.profile.verified,false);assert.notEqual(stranger.data.profile.visitorId,id);
+ // Server restart alone does not cancel ongoing announcements.
+ assert.equal((await publicNotices()).data.announcements[0].text,'MATCH TIME GUYS');
+ const reset=await admin('announcements/reset','POST',{confirm:'RESET_ALL_MESSAGES'});
+ assert.equal(reset.status,200);assert.equal(reset.data.removed,2);
+ assert.equal((await publicNotices()).data.announcements.length,0);
+ assert.equal((await admin('dashboard')).data.control.announcements.length,0);
+ assert.equal((await request('/api/advertisements')).data.advertisements.length,1);
+ assert.equal((await config({publicShutdown:true})).status,200);
+ assert.equal((await admin('advertisements')).data.deliveryPaused,true);
+ assert.equal((await request('/api/advertisements')).data.advertisements.length,0);
+ assert.equal((await config({publicShutdown:false})).status,200);
+ assert.equal((await admin('advertisements')).data.deliveryPaused,false);
+ // The visitor-facing admin inbox is per visit, including warnings and ban messages.
+ const support='support/'+id;
+ const visitorInbox=()=>request('/api/support/messages',{cookie});
+ const visitorNotices=()=>request('/api/notices',{cookie});
+ assert.equal((await visitorInbox()).data.messages.length,0);
+ const first=await admin(support,'POST',{text:'Previous visit top message',kind:'message',placement:'top'});assert.equal(first.status,201);
+ const popup=await admin(support,'POST',{text:'Previous visit popup',kind:'message',placement:'popup'});assert.equal(popup.status,201);
+ assert.equal((await admin('restrictions','POST',{visitorId:id,action:'warning',reason:'Session warning fixture'})).status,201);
+ assert.equal((await admin('restrictions','POST',{visitorId:id,action:'temp_ban_1h',reason:'Session ban fixture'})).status,201);
+ assert.equal((await request('/api/support/messages',{method:'POST',cookie,body:{text:'Current visitor reply'}})).status,201);
+ const current=await visitorInbox();assert.equal(current.data.messages.length,5);
+ assert.ok(current.data.messages.some(m=>m.kind==='warning'));assert.ok(current.data.messages.some(m=>m.kind==='restriction_notice'));
+ assert.ok(current.data.messages.every(m=>!('messageSessionId' in m)));
+ assert.ok((await visitorNotices()).data.notices.some(n=>n.messageId===first.data.message.id));
+ assert.equal((await request('/api/support/messages',{cookie:stranger.cookie})).data.messages.length,0);
+ // A reconnect without page bootstrap isn't a new visit.
+ assert.equal((await request('/api/session/ws-ticket',{method:'POST',cookie})).status,200);
+ assert.equal((await visitorInbox()).data.messages.length,5);
+ // New visit: same signed cookie and approval, no historic admin inbox or alerts.
+ const returned=await boot(cookie);
+ assert.equal(returned.data.profile.visitorId,id);assert.equal(returned.data.profile.verified,true);
+ assert.equal(returned.data.profile.banned,true);assert.ok(returned.data.profile.warningCount>=1);
+ assert.deepEqual((await visitorInbox()).data.messages,[]);
+ assert.ok(!(await visitorNotices()).data.notices.some(n=>n.messageId));
+ assert.equal((await request('/api/support/messages',{method:'POST',cookie,body:{text:'Old thread cannot reopen itself'}})).status,403);
+ // Reset affects every report state, not the currently filtered page, and
+ // leaves restrictions and other platform history unchanged.
+ const reportIds=[];
+ for(const reason of ['Open fixture','Reviewing fixture','Archived fixture','Dismissed fixture']){
+  const r=await request('/api/reports',{method:'POST',cookie:stranger.cookie,body:{reportedId:id,reason,details:'Synthetic report reset test',contextType:'stranger_text'}});
+  assert.equal(r.status,201);reportIds.push(r.data.report.id);
+ }
+ for(const [i,status] of [[1,'reviewing'],[2,'resolved'],[3,'dismissed']]){
+  assert.equal((await admin('reports/'+reportIds[i],'PATCH',{status,resolutionNote:'Fixture'})).status,200);
+ }
+ assert.equal((await admin('reports/archive','POST',{ids:[reportIds[2]],archive:true})).status,200);
+ assert.equal((await admin('reports?archived=false')).data.total,3);
+ assert.equal((await admin('reports?archived=true')).data.total,1);
+ assert.equal((await admin('dashboard')).data.metrics.openReports,2);
+ const resetBody={confirm:'RESET_ALL_REPORTS'};
+ assert.equal((await request('/api/admin/reports/reset',{method:'POST',cookie:stranger.cookie,body:resetBody})).status,401);
+ assert.equal((await admin('reports/reset','POST',{confirm:'WRONG'})).status,400);
+ assert.equal((await admin('reports/reset','POST',{})).status,400);
+ assert.equal((await admin('reports?archived=true')).data.total,1);
+ const deletion=await admin('reports/reset','POST',resetBody);
+ assert.equal(deletion.status,200);assert.equal(deletion.data.removed,4);
+ assert.equal((await admin('reports?archived=false')).data.total,0);
+ assert.equal((await admin('reports?archived=true')).data.total,0);
+ const reportsSnapshot=(await admin('dashboard')).data;
+ assert.equal(reportsSnapshot.metrics.openReports,0);assert.deepEqual(reportsSnapshot.reports,[]);
+ assert.ok(reportsSnapshot.control.audit.some(a=>a.path==='/api/admin/reports/reset'&&a.status===200));
+ assert.equal((await admin('reports/'+reportIds[0],'PATCH',{status:'resolved'})).status,404);
+ const stillRestricted=(await request('/api/verify/status',{cookie})).data.profile;
+ assert.equal(stillRestricted.banned,true);assert.ok(stillRestricted.warningCount>=1);
+ assert.equal((await admin('reports/reset','POST',resetBody)).data.removed,0);
+ const newReport=await request('/api/reports',{method:'POST',cookie:stranger.cookie,body:{reportedId:id,reason:'New report after reset',details:'Synthetic fixture',contextType:'stranger_text'}});
+ assert.equal(newReport.status,201);assert.equal((await admin('reports?archived=false')).data.total,1);
+ assert.equal((await admin('reports/reset','POST',resetBody)).data.removed,1);
+ console.log('PASS: admin-only confirmed reset clears all open/reviewing/resolved/dismissed and archived reports, updates counters, retains bans, warnings and audit, and accepts new reports.');
+ const history=(await admin(support)).data.messages;
+ assert.equal(history.length,5);assert.ok(history.every(m=>!('messageSessionId' in m)));
+ assert.equal((await admin('restrictions','POST',{visitorId:id,action:'lifted',reason:'End test restriction'})).status,201);
+ const fresh=await admin(support,'POST',{text:'New visit only',kind:'message',placement:'popup'});
+ assert.equal(fresh.status,201);assert.deepEqual((await visitorInbox()).data.messages.map(m=>m.text),['New visit only']);
+ assert.equal((await visitorNotices()).data.notices.filter(n=>n.messageId).length,1);
+ assert.equal((await admin(support)).data.messages.length,6);
+ const stoppedAgain=once(child,'close');child.kill();await stoppedAgain;child=start();wire();await ready();
+ assert.equal((await publicNotices()).data.announcements.length,0);
+ assert.equal((await admin('dashboard')).data.control.announcements.length,0);
+ assert.equal((await boot(cookie)).data.profile.verified,true);
+ assert.equal((await request('/api/verify/status',{cookie})).data.profile.avatar,'moon');assert.deepEqual((await request('/api/verify/status',{cookie})).data.profile.interests,['music','books']);
+ assert.equal((await visitorInbox()).data.messages.length,0);
+ assert.ok(!(await visitorNotices()).data.notices.some(n=>n.messageId));
+ assert.equal((await admin(support)).data.messages.length,6);
+ assert.equal((await request('/api/advertisements')).data.advertisements.length,1);
+ assert.equal((await admin('reports?archived=false')).data.total,0);
+ assert.equal((await admin('reports?archived=true')).data.total,0);
+ assert.equal((await admin('dashboard')).data.metrics.openReports,0);
+ assert.equal((await admin('dashboard')).data.config.matchingPaused,true);
+ assert.equal((await admin('advertisements')).data.advertisements[0].impressions,1);
+ console.log('PASS: master gates, scheduling, public notices, eligible-only bulk approval, reserved badge protection, badge persistence/removal, ad metrics and pause/resume, audit, health, verified session restart, anonymous reset denial, all announcement clearing and durable restart, ad isolation, and session-scoped admin messages/warning and ban notices with persistent safety records.');
+}catch(e){console.error(logs);throw e;}finally{if(child.exitCode===null&&child.signalCode===null){child.kill();await once(child,'close').catch(()=>{});}await fs.rm(work,{recursive:true,force:true});}

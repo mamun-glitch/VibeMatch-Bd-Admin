@@ -1,4 +1,8 @@
-**Latest update:** TRUST-REWARDS-EXCHANGE-NOTIFICATIONS-UPDATE.md covers automatic trust rewards, the new 40-exchange gate, and private admin notification placement.
+**Latest fix:** VIBEWATCH-SEEK-STABILITY.md explains single-revision timeline seeking, playback echo protection and recovery.
+
+**Final feature update:** FINAL-MEDIA-AND-WATCH-UPDATE.md covers advertisement image/video uploads, YouTube campaigns, sponsor links and metrics, shared timeline seeking, and on-demand Privacy Settings.
+
+**Latest update:** VIBEWATCH-ADVERTISEMENT-UPDATE.md covers consenting shared YouTube playback, the prominent sponsored advertisement strip, and the restored continuous red safety ticker. SESSION-ADMIN-MESSAGES-UPDATE.md covers visit-scoped visitor admin notices and inbox, including warning and ban notices. VIBEPLAY-DICE-BRANDING-UPDATE.md covers the Ludo dice and center logo. RETURNING-VERIFICATION-ANNOUNCEMENT-UPDATE.md covers persistent approved-browser entry, announcement reset, and advertisements.
 
 # VibeMatch BD | Launch Build
 **Developed by Pranto Sarder**  

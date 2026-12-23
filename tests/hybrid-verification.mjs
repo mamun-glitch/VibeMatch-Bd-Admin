@@ -1,0 +1,77 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createHmac} from 'node:crypto';
+import {ReviewPresence, PRESENCE_TTL, autoReviewAllowed, validateAssurance, screenSelfie} from '../server/hybrid-verification.ts';
+
+const lease=new ReviewPresence();
+lease.touch('admin','tab-1',true,1000);
+lease.touch('admin','tab-2',true,1000);
+assert.equal(autoReviewAllowed('hybrid',lease.active(1001)),true);
+lease.touch('admin','tab-1',false,1002);
+assert.equal(lease.active(1003),true);
+assert.equal(autoReviewAllowed('hybrid',lease.active(1000+PRESENCE_TTL)),true);
+assert.equal(autoReviewAllowed('manual',false),false);
+assert.equal(autoReviewAllowed('manual',true),false);
+assert.equal(autoReviewAllowed('hybrid',false),true);
+assert.equal(autoReviewAllowed('automatic',true),true);
+
+const key='x'.repeat(48);
+const now=Date.now();
+const sign=p=>{const payload=Buffer.from(JSON.stringify(p)).toString('base64url');return payload+'.'+createHmac('sha256',key).update(payload).digest('base64url');};
+const data={aud:'vibematch-bd-verification',visitorId:'vm_id',requestId:'vr_1',iat:now,exp:now+120000,adult:true,liveness:true};
+assert.equal(validateAssurance(sign(data),'vm_id','vr_1',key,now),data.exp);
+assert.equal(validateAssurance(sign(data),'vm_id','vr_2',key,now),null);
+assert.equal(validateAssurance(sign(data),'vm_other','vr_1',key,now),null);
+assert.equal(validateAssurance(sign(data),'vm_id','vr_1','bad',now),null);
+assert.equal(validateAssurance(sign({...data,liveness:false}),'vm_id','vr_1',key,now),null);
+assert.equal(validateAssurance(sign({...data,adult:false}),'vm_id','vr_1',key,now),null);
+assert.equal(validateAssurance(sign(data),'vm_id','vr_1',key,now+120001),null);
+assert.equal(validateAssurance(sign(data)+'x','vm_id','vr_1',key,now),null);
+process.env.LOCAL_SELFIE_SCREEN='false';
+assert.equal(await screenSelfie(Buffer.from('abc')),'unavailable');
+process.env.LOCAL_SELFIE_SCREEN='true';
+process.env.LOCAL_SELFIE_PYTHON='nonexistent-python-for-failure-test';
+assert.equal(await screenSelfie(Buffer.from('abc')),'unavailable');
+console.log('PASS: hybrid presence, modes, signed proof subject/request/expiry, missing model fails closed.');
+
+const work=fs.mkdtempSync(path.join(os.tmpdir(),'vm-hybrid-test-'));
+process.env.DATA_DIR=work;
+const {store}=await import('../server/store.ts');
+try {
+  const visitor=store.createVisitor({code:'BD',name:'Bangladesh',flag:'BD',source:'timezone-estimate'});
+  const id=visitor.visitorId;
+  store.setTextReviewConsent(id,true);
+  // Valid header sufficient to exercise encrypted-photo persistence, not vision inference.
+  const artificial=Buffer.from([0xff,0xd8,0xff,0xe0,1,2,3,4,5,6,7,8]).toString('base64');
+  const pending=store.submitManualVerification(id,'female','image/jpeg',artificial,true);
+  const req=pending.verificationRequestId;
+  assert.equal(store.pendingVerificationJobs()[0].visitorId,id);
+  assert.equal(store.saveSelfieScreen(id,'stale','passed'),false);
+  assert.equal(store.approveAutomaticVerification(id,req),null);
+  store.saveSelfieScreen(id,req,'passed');
+  assert.equal(store.approveAutomaticVerification(id,req),null);
+  assert.equal(store.saveAssurance(id,'wrong',now+120000),false);
+  assert.equal(store.saveAssurance(id,req,now+120000),true);
+  const approved=store.approveAutomaticVerification(id,req);
+  assert.equal(approved.verified,true);
+  assert.equal(approved.verificationReviewedBy,'system-hybrid');
+  assert.equal(approved.declaredGender,'female');
+  assert.equal(store.approveAutomaticVerification(id,req),null);
+  assert.equal(store.getManualVerificationRequests().find(v=>v.visitorId===id).reviewMethod,'automatic');
+  assert.equal(store.requestNewSelfie(id,'Safety check needed','test-admin','wrong-request'),null);
+  assert.equal(store.getVisitor(id).verified,true);
+  assert.ok(store.requestNewSelfie(id,'Safety check needed','test-admin',req));
+  assert.equal(store.getVisitor(id).verified,false);
+  assert.equal(store.getVisitor(id).verificationStatus,'reupload_required');
+  assert.equal(store.approveAutomaticVerification(id,req),null);
+  const manual=store.createVisitor({code:'BD',name:'Bangladesh',flag:'BD',source:'timezone-estimate'});
+  store.setTextReviewConsent(manual.visitorId,true);
+  const manualPending=store.submitManualVerification(manual.visitorId,'male','image/jpeg',artificial);
+  assert.equal(store.pendingVerificationJobs().some(v=>v.visitorId===manual.visitorId),false);
+  store.saveSelfieScreen(manual.visitorId,manualPending.verificationRequestId,'passed');
+  store.saveAssurance(manual.visitorId,manualPending.verificationRequestId,now+120000);
+  assert.equal(store.approveAutomaticVerification(manual.visitorId,manualPending.verificationRequestId),null);
+  console.log('PASS: persisted queue, consent gate, stale request refusal, no proof means no approval, valid proof and screen allow approval, self-declared gender preserved.');
+}finally{fs.rmSync(work,{recursive:true,force:true});}

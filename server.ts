@@ -1,9 +1,27 @@
+import {AVATARS,INTERESTS,DEFAULT_AVATAR,advanceReceipts,selectInterestPeer,sharedInterests} from './shared/experience';
+import {DisplayMonitor} from './server/display-monitor';
+import {DISPLAY_SOURCES,type DisplayItem} from './shared/display-monitor';
+import type {VisitorNotice,AdminSupportMessage} from './shared/types';
+import {VibePlay,GameError} from './server/vibeplay';
+import {VibeWatch,WatchError} from './server/vibewatch';
+import {WATCH_MAX_SECONDS,YOUTUBE_VIDEO_ID,type WatchAction} from './shared/vibewatch';
+import {GAME_KINDS,type GameKind,type GameContext,type GameAction} from './shared/vibeplay';
+import {MANUAL_BADGES,platformClosed,reportPriority,type AdminAccessState} from './shared/control.ts';
+import {systemHealth} from './server/system-health.ts';
+import fs from 'node:fs';
+import {assetPath,assetType,mediaExists,saveAsset,deleteUnusedAsset,pruneAssets} from './server/ad-media';
+import { MAX_AD_DURATION_MINUTES,validAdDestination } from './shared/advertisement.ts';
+import { LimitedLobby } from './server/limited-lobby.ts';
+import { LOBBY_PHRASES } from './shared/limited-lobby.ts';
+import { AssuranceBridge, verifierUrl, photoAuthorization, photoDigest, type Challenge } from './server/assurance-bridge.ts';
+import { ReviewPresence, autoReviewAllowed, assuranceConfigured, screenEnabled, screenSelfie, validateAssurance } from './server/hybrid-verification.ts';
 import { recordReciprocalText, recordConnectedHeartbeat, durationProgress, TRUST_DURATION_MS, type TextActivity, type CallActivity } from './server/trust-rewards.ts';
 import { TEXT_REVIEW_POLICY_VERSION } from './shared/types.ts';
 import { GENDER_OPTIONS } from './shared/types.ts';
 import cookieParser from 'cookie-parser';
 import 'dotenv/config';
-import express, { type Request, type Response } from 'express';
+import express, { type Request, type Response, type NextFunction } from 'express';
+import {isValidOwnerPassword,readAdminPasswordRecord,verifyAdminPassword} from './scripts/admin-password-crypto.mjs';
 import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
@@ -30,6 +48,9 @@ import {
   extractVisitorIdFromRequest,
   issueWsTicket,
   requireAdmin,
+  requireOwner,
+  configuredAdminEmails,
+  getAdminRole,
   setVisitorCookie,
   verifySameOriginOrHeader,
   type VerifiedAdmin,
@@ -41,12 +62,15 @@ import { evaluateMessageSafety } from './server/moderation.ts';
 import { generateId, store, type StoredVisitor } from './server/store.ts';
 
 const PORT = Number(process.env.PORT || 3000);
+const serverBootId=generateId('boot');
+const restartAvailable=process.env.VIBEMATCH_RESTART_SUPERVISED==='1';
 const isProd = process.env.NODE_ENV === 'production';
 if(isProd && (!process.env.VISITOR_SESSION_SECRET || process.env.VISITOR_SESSION_SECRET.length < 24 || !process.env.ADMIN_ALLOWED_EMAILS)) throw new Error('Production requires stable VISITOR_SESSION_SECRET (24+ characters) and ADMIN_ALLOWED_EMAILS.');
 function modeAllowed(mode:ChatMode, id:string):boolean {
   const v=store.getVisitor(id);
-  if(!v||!v.verified||v.verificationStatus!=='approved'||v.verificationHold||store.isVisitorBanned(id).banned||store.getConfig().maintenanceMode)return false;
+  if(!v||!v.verified||v.verificationStatus!=='approved'||v.verificationHold||store.isVisitorBanned(id).banned||platformClosed(store.getConfig()))return false;
   if(store.getTrustScore(id)<40)return false;
+  if(store.getConfig().textChatDisabled)return false;
   if(mode==='text')return true;
   if(!turnConfigured() || process.env.MEDIA_SAFETY_READY!=='true' || !turnBudgetStatus(store.getConfig()).allowed)return false;
   if(mode==='voice')return store.getConfig().voiceCallsEnabled;
@@ -60,6 +84,14 @@ function withinRate(key:string,limit:number,windowMs:number) {
   if(previous.count>=limit)return false;previous.count++;return true;
 }
 setInterval(()=>{const now=Date.now();for(const[k,v]of rateBuckets)if(now-v.start>3600000)rateBuckets.delete(k);},60000).unref();
+function rateLimitReply(res:Response,key:string,message='Too many requests. Please retry shortly.',code='RATE_LIMITED'){
+  const bucket=rateBuckets.get(key);
+  const retryAfter=bucket?Math.max(1,Math.ceil((bucket.start+60000-Date.now())/1000)):1;
+  res.setHeader('Retry-After',String(retryAfter));
+  res.setHeader('Cache-Control','private, no-store');
+  res.status(429).json({error:message,code,retryAfter});
+}
+
 
 
 // Real-time connection tracking
@@ -90,8 +122,26 @@ interface PresenceMeta {
 const clients = new Map<string, Set<WebSocket>>();
 const presenceMeta = new Map<string, PresenceMeta>();
 const queues: Record<ChatMode, string[]> = { text: [], voice: [], video: [] };
+const queueJoinedAt=new Map<string,number>();
 const userRoom = new Map<string, string>();
 const rooms = new Map<string, ActiveRoom>();
+const vibePlay=new VibePlay();
+const vibeWatch=new VibeWatch();
+const watchEnabled=()=>store.getConfig().watchTogether!==false;
+function notifyWatch(ids:Iterable<string>){for(const id of new Set(ids))sendToVisitor(id,{type:'watch:update'});}
+const displays=new DisplayMonitor();
+function noticeDisplay(n:VisitorNotice):DisplayItem{return {source:'notice',id:n.id,kind:n.kind,title:n.title,text:n.text,placement:n.placement,createdAt:Date.parse(n.createdAt),delta:n.delta,score:n.score};}
+function supportDisplay(n:AdminSupportMessage):DisplayItem{return {source:'support',id:n.id,kind:n.kind,title:n.kind==='warning'?'Official Admin warning':'Admin message (support inbox)',text:n.text,createdAt:Date.parse(n.createdAt)};}
+function publicDisplayItems(){
+ const ads=store.activeAdvertisements(),announcements=store.activeAnnouncements();
+ const createdAt=new Map(store.getAdvertisements().map(a=>[a.id,a.startsAt]));
+ return [...ads.map(a=>({source:'advertisement' as const,id:a.id,kind:'advertisement',title:a.title,text:a.message,createdAt:createdAt.get(a.id)??Date.now()})),...announcements.map(a=>({source:'announcement' as const,id:a.id,kind:a.emergency?'emergency':'announcement',title:a.emergency?'Emergency update':'Community announcement',text:a.text,createdAt:a.startsAt,placement:'top' as const}))];
+}
+function recordServed(req:Request,items:DisplayItem[]){
+ const id=extractVisitorIdFromRequest(req);if(id&&store.getVisitor(id))displays.served(id,items);
+}
+setInterval(()=>displays.sweep(id=>!!store.getVisitor(id)),60000).unref();
+const enabledGames=():GameKind[]=>GAME_KINDS.filter(k=>store.getConfig()[k==='tic_tac_toe'?'gameTicTacToe':k==='rock_paper_scissors'?'gameRockPaperScissors':'gameLudo']!==false);
 const friendChatHistory = new Map<string, Map<string, string[]>>(); // friendshipId -> senderId -> recent texts
 const activeFriendCalls = new Map<string, ManagedCall & {friendshipId:string}>();
 const activeRoomCalls = new Map<string, ManagedCall>();
@@ -146,7 +196,7 @@ function enforceMediaPolicy(){
   if(budget.state==='limit' && !config.turnBudgetPaused){
     config=store.updateConfig({turnBudgetPaused:true,voiceCallsEnabled:false,videoCallsEnabled:false});
   }
-  if(!budget.allowed || config.maintenanceMode){
+  if(!budget.allowed || platformClosed(config)){
     for(const id of [...queues.voice,...queues.video])sendToVisitor(id,{type:'queue:left'});
     queues.voice.length=0;queues.video.length=0;
   }
@@ -245,6 +295,9 @@ function buildLivePresenceSnapshot() {
 function publishTrust(review:TrustReview){
   const v=store.getVisitor(review.visitorId);if(!v)return;
   sendToVisitor(v.visitorId,{type:'profile:update',profile:toPublicProfile(v)});
+  const peers=new Set(store.getFriendshipsForVisitor(v.visitorId).map(f=>f.userA===v.visitorId?f.userB:f.userA));
+  const room=rooms.get(userRoom.get(v.visitorId)||'');if(room)peers.add(room.userA===v.visitorId?room.userB:room.userA);
+  for(const peerId of peers)if(!store.isBlockedEitherWay(v.visitorId,peerId))sendToVisitor(peerId,{type:'visitor:renamed',visitorId:v.visitorId,displayHandle:v.displayHandle,badges:store.badgesFor(v.visitorId),avatar:v.avatar||DEFAULT_AVATAR,interests:v.interests||[],trustScore:store.getTrustScore(v.visitorId)});
   sendToVisitor(v.visitorId,{type:'notice:update'});
 }
 function rewardRoom(room:ActiveRoom){
@@ -281,10 +334,13 @@ function endCallsFor(id:string){
   for(const [fid,c] of activeFriendCalls) if(c.callerId===id||c.calleeId===id){endedCallFeedback(fid,c,true);activeFriendCalls.delete(fid);for(const p of [c.callerId,c.calleeId])sendToVisitor(p,{type:'friend_call:ended',friendshipId:fid});}
   for(const [rid,c] of activeRoomCalls) if(c.callerId===id||c.calleeId===id){endedCallFeedback(rid,c,false);activeRoomCalls.delete(rid);for(const p of [c.callerId,c.calleeId])sendToVisitor(p,{type:'room_call:ended',roomId:rid});}
 }
+function isVisitorOnline(id:string):boolean {
+  return Array.from(clients.get(id) || []).some(socket => socket.readyState === WebSocket.OPEN);
+}
 function getOnlineSet(): Set<string> {
   const s = new Set<string>();
   for (const [id, sockets] of clients.entries()) {
-    if (sockets.size > 0) s.add(id);
+    if (isVisitorOnline(id)) s.add(id);
   }
   return s;
 }
@@ -300,17 +356,26 @@ function sendToVisitor(visitorId: string, event: Record<string, unknown>) {
   }
 }
 
+function broadcastDisplayRefresh(){
+  for(const id of getOnlineSet())sendToVisitor(id,{type:'display:refresh'});
+}
+
 function toPublicProfile(v: StoredVisitor): VisitorPublicProfile {
   const ban = store.isVisitorBanned(v.visitorId);
   return {
     visitorId: v.visitorId,
+    avatar:v.avatar||DEFAULT_AVATAR, interests:v.interests||[],
     displayHandle: v.displayHandle,
+    badges:store.badgesFor(v.visitorId),
     gender: v.gender || 'prefer_not_to_say',
     country: v.country,
     verified: v.verified,
     verifiedAt: v.verifiedAt,
     textReviewConsentAccepted:store.hasTextReviewConsent(v.visitorId),
+    entryAcceptance:v.entryAcceptance,
     verificationStatus: v.verificationStatus || 'not_submitted',
+    selfieScreen:v.selfieScreen,
+    verificationRequestId:v.verificationStatus==='pending'?v.verificationRequestId:undefined,
     trustScore: store.getTrustScore(v.visitorId),
     voiceAvailable: modeAllowed('voice',v.visitorId),
     videoAvailable: modeAllowed('video',v.visitorId),
@@ -330,14 +395,16 @@ function buildFriendsList(visitorId: string): FriendSummary[] {
   const list = store.getFriendshipsForVisitor(visitorId);
   const online = getOnlineSet();
   return list
-    .map((f) => {
+    .map((f):FriendSummary|null => {
       const peerId = f.userA === visitorId ? f.userB : f.userA;
       const peer = store.getVisitor(peerId);
       if (!peer || !peer.verified || peer.verificationStatus!=='approved') return null;
       return {
         friendshipId: f.id,
         visitorId: peer.visitorId,
+        avatar:peer.avatar||DEFAULT_AVATAR,interests:peer.interests||[],trustScore:store.getTrustScore(peer.visitorId),lastSeenAt:peer.lastOnlineAt||peer.lastSeenAt,
         displayHandle: peer.displayHandle,
+        badges:store.badgesFor(peer.visitorId),
         gender: peer.gender || 'prefer_not_to_say',
         country: {...UNKNOWN_COUNTRY},
         online: online.has(peer.visitorId),
@@ -351,6 +418,7 @@ function buildFriendsList(visitorId: string): FriendSummary[] {
 }
 
 function removeFromQueues(visitorId: string) {
+  queueJoinedAt.delete(visitorId);
   for (const mode of ['text', 'voice', 'video'] as ChatMode[]) {
     queues[mode] = queues[mode].filter((id) => id !== visitorId);
   }
@@ -367,6 +435,7 @@ function leaveCurrentRoom(visitorId: string, reason: 'disconnected' | 'next' | '
   userRoom.delete(peerId);
   finishLiveRoomReview(room,'Conversation ended');
   rooms.delete(roomId);
+  vibePlay.endKey("room:"+roomId);notifyWatch(vibeWatch.endKey("room:"+roomId));
   endedCallFeedback(roomId,activeRoomCalls.get(roomId),false);
   activeRoomCalls.delete(roomId);
   store.clearRoomFriendRequests(roomId);
@@ -380,6 +449,7 @@ function leaveCurrentRoom(visitorId: string, reason: 'disconnected' | 'next' | '
 }
 
 function stopParticipantChat(visitorId:string){
+  vibePlay.endVisitor(visitorId);notifyWatch(vibeWatch.endVisitor(visitorId));
   const rid=userRoom.get(visitorId);
   removeFromQueues(visitorId);
   endCallsFor(visitorId);
@@ -392,32 +462,39 @@ function stopParticipantChat(visitorId:string){
 
 function broadcastPresenceToFriends(visitorId: string) {
   const friendships = store.getFriendshipsForVisitor(visitorId);
-  const online = (clients.get(visitorId)?.size || 0) > 0;
+  const online = isVisitorOnline(visitorId);
   for (const f of friendships) {
     const peerId = f.userA === visitorId ? f.userB : f.userA;
     sendToVisitor(peerId, {
       type: 'friend:presence',
       friendshipId: f.id,
       visitorId,
-      online,
+      online, lastSeenAt:store.getVisitor(visitorId)?.lastOnlineAt||store.getVisitor(visitorId)?.lastSeenAt,
     });
   }
 }
 
 function tryMatchInQueue(mode: ChatMode) {
-  if(mode!=='text')return;
+  if(mode!=='text'||store.getConfig().matchingPaused)return;
   const q = queues[mode];
   // Remove offline, banned, or already-in-room users
   for (let i = q.length - 1; i >= 0; i--) {
     const id = q[i];
     if ((clients.get(id)?.size || 0) === 0 || userRoom.has(id) || !modeAllowed(mode,id)||!store.hasTextReviewConsent(id)) {
-      q.splice(i, 1);
+      q.splice(i, 1);queueJoinedAt.delete(id);
     }
   }
 
   for (let i = 0; i < q.length; i++) {
     const aId = q[i];
-    for (let j = i + 1; j < q.length; j++) {
+    const own=store.getVisitor(aId);
+    if(!own)continue;
+    const candidates=q.slice(i+1).filter(id=>id!==aId&&!store.isBlockedEitherWay(aId,id)&&modeAllowed(mode,id)&&store.hasTextReviewConsent(id)).map(id=>({id,interests:store.getVisitor(id)?.interests||[]}));
+    const candidate=selectInterestPeer(own.interests||[],candidates,Date.now()-(queueJoinedAt.get(aId)||0));
+    if(!candidate)continue;
+    // Respect the oldest visitor's brief interest preference; fall back after 8s.
+    const j=q.indexOf(candidate.id);
+    {
       const bId = q[j];
       if (aId === bId) continue;
       if (store.isBlockedEitherWay(aId, bId)) continue;
@@ -427,7 +504,7 @@ function tryMatchInQueue(mode: ChatMode) {
 
       // Remove matched pair
       q.splice(j, 1);
-      q.splice(i, 1);
+      q.splice(i, 1);queueJoinedAt.delete(aId);queueJoinedAt.delete(bId);
 
       const roomId = generateId('rm');
       const room: ActiveRoom = {
@@ -458,8 +535,10 @@ function tryMatchInQueue(mode: ChatMode) {
         initiator: true,
         alreadyFriends,
         peer: {
-          visitorId: vb.visitorId,
+          visitorId: vb.visitorId,avatar:vb.avatar||DEFAULT_AVATAR,interests:vb.interests||[],trustScore:store.getTrustScore(vb.visitorId),
+          sharedInterests:sharedInterests(va.interests,vb.interests),
           displayHandle: vb.displayHandle,
+          badges:store.badgesFor(vb.visitorId),
           gender: vb.gender || 'prefer_not_to_say',
           country: {...UNKNOWN_COUNTRY},
           verified: vb.verified,
@@ -472,8 +551,10 @@ function tryMatchInQueue(mode: ChatMode) {
         initiator: false,
         alreadyFriends,
         peer: {
-          visitorId: va.visitorId,
+          visitorId: va.visitorId,avatar:va.avatar||DEFAULT_AVATAR,interests:va.interests||[],trustScore:store.getTrustScore(va.visitorId),
+          sharedInterests:sharedInterests(va.interests,vb.interests),
           displayHandle: va.displayHandle,
+          badges:store.badgesFor(va.visitorId),
           gender: va.gender || 'prefer_not_to_say',
           country: {...UNKNOWN_COUNTRY},
           verified: va.verified,
@@ -511,7 +592,8 @@ function getOrResolveVisitor(req: Request, res: Response, country: StoredVisitor
   if (existingId) {
     const found = store.touchVisitor(existingId, country);
     if (found) return found;
-    return null; // A signed, removed identity cannot register again on refresh.
+    // Only an explicit administrator recovery grant allows a fresh identity.
+    return store.recoverRemovedVisitor(existingId,country);
   }
   const created = store.createVisitor(country);
   setVisitorCookie(res, created.visitorId);
@@ -530,6 +612,67 @@ function getValidatedBase64Image(dataUrl: string): { mimeType: string; data: str
 
 async function startServer() {
   const app = express();
+  const reviewPresence=new ReviewPresence();
+  const assuranceBridge=new AssuranceBridge();
+  const limitedLobby=new LimitedLobby();
+  setInterval(()=>limitedLobby.prune(),60_000).unref();
+  setInterval(()=>{if(queues.text.length>=2){const n=queues.text.length;tryMatchInQueue('text');if(queues.text.length!==n)broadcastOnlineStats();}},1000).unref();
+  // Separate from stranger matching: unverified users can only post server-owned
+  // phrases to the anonymous group. No verified account, held or banned account
+  // can use this channel as an alternate route to contacts or trust rewards.
+  const lobbyAllowed=(v:StoredVisitor)=>!!store.getConfig().limitedLobbyEnabled && !store.getConfig().textChatDisabled && !platformClosed(store.getConfig()) && !v.verified && !v.verificationHold && !store.isVisitorBanned(v.visitorId).banned && v.verificationStatus==='pending' && !!v.verificationRequestId && v.verificationPhotoRetentionConsent===true && store.hasTextReviewConsent(v.visitorId) && Date.parse(v.verificationSubmittedAt||'')>Date.now()-7*24*60*60_000 && !!store.getVerificationPhotoFile(v.visitorId);
+  const resolveLobbyVisitor=(req:Request,res:Response)=>{
+    res.setHeader('Cache-Control','private, no-store');
+    const id=extractVisitorIdFromRequest(req),v=id&&store.getVisitor(id);
+    if(!v){res.status(401).json({error:'Session missing. Refresh this page.'});return null;}
+    if(!lobbyAllowed(v)){res.status(403).json({error:'Limited Access is not available for this account.'});return null;}
+    return v;
+  };
+  const bridgeEnabled=()=>!!verifierUrl() && screenEnabled() && assuranceConfigured();
+  const eligibility=(v:StoredVisitor)=>v.verificationStatus==='pending' && !v.verificationHold && v.localScreenConsent===true && v.selfieScreen==='passed' && !!v.verificationRequestId && store.hasTextReviewConsent(v.visitorId) && !store.isVisitorBanned(v.visitorId).banned && !platformClosed(store.getConfig()) && autoReviewAllowed(store.getConfig().verificationMode);
+  const usableChallenge=(c:Challenge|undefined)=>{
+    if(!c || !bridgeEnabled())return null;
+    const v=store.getVisitor(c.visitorId);
+    if(!v||!eligibility(v)||v.verificationRequestId!==c.requestId)return null;
+    const photo=store.readVerificationPhoto(c.visitorId);
+    return photo && photoDigest(photo.buffer)===c.digest?photo:null;
+  };
+  const engineStatus=()=>({adminOnline:reviewPresence.active(),screenEnabled:screenEnabled(),assuranceConfigured:assuranceConfigured(),providerConnected:bridgeEnabled()});
+  let verifierBusy=false;
+  let screenRetryAt=0;
+  async function processVerificationQueue() {
+    if(verifierBusy || platformClosed(store.getConfig()) || !autoReviewAllowed(store.getConfig().verificationMode))return;
+    verifierBusy=true;
+    try {
+      const pending=store.pendingVerificationJobs();
+      // Already screened requests can finish without another AI inference.
+      if(screenEnabled() && assuranceConfigured()) {
+        for(const v of pending.filter(v=>v.selfieScreen==='passed' && !!v.assuranceExpiresAt && v.assuranceExpiresAt>Date.now()).slice(0,10)) {
+          const accepted=store.approveAutomaticVerification(v.visitorId,v.verificationRequestId!);
+          if(accepted){publishDisplayName(accepted);tryMatchInQueue('text');}
+        }
+      }
+      if(!screenEnabled() || Date.now()<screenRetryAt)return;
+      const job=pending.find(v=>!v.selfieScreen||v.selfieScreen==='pending'||v.selfieScreen==='unavailable');
+      if(!job)return;
+      const id=job.visitorId, requestId=job.verificationRequestId!;
+      const photo=store.readVerificationPhoto(id);
+      const result=photo?await screenSelfie(photo.buffer):'review_required';
+      if(result==='unavailable')screenRetryAt=Date.now()+60_000;
+      if(store.saveSelfieScreen(id,requestId,result)){
+        const v=store.getVisitor(id);if(v)sendToVisitor(id,{type:'profile:update',profile:toPublicProfile(v)});
+      }
+      // Recheck mode and current submission after asynchronous work. Manual actions
+      // may already have rejected, approved, suspended or replaced the request.
+      if(result==='passed' && screenEnabled() && assuranceConfigured() && !platformClosed(store.getConfig()) && autoReviewAllowed(store.getConfig().verificationMode)){
+        const accepted=store.approveAutomaticVerification(id,requestId);
+        if(accepted){publishDisplayName(accepted);tryMatchInQueue('text');}
+      }
+    }catch{console.warn('Local verification processing deferred.');screenRetryAt=Date.now()+60_000;}
+    finally{verifierBusy=false;}
+  }
+  setInterval(()=>void processVerificationQueue(),5000).unref();
+
   store.expirePendingVerifications();
   void pollMediaBudget();
   setInterval(()=>void pollMediaBudget(),60_000).unref();
@@ -540,21 +683,87 @@ async function startServer() {
   app.use(cookieParser());
   app.use(express.json({ limit: '6mb' }));
   app.use('/api', verifySameOriginOrHeader);
+  app.use('/api/admin',(req,res,next)=>{
+    const actionPath=req.originalUrl.split('?')[0];
+    if(!actionPath.endsWith('/verification-presence')&&(!['GET','HEAD','OPTIONS'].includes(req.method)||/\/(?:photo|live-review-audit|review|profile)(?:\/|$)/.test(actionPath)))res.once('finish',()=>{
+      const admin=(req as Request&{adminUser?:VerifiedAdmin}).adminUser;
+      if(admin)try{store.appendAdminAudit({at:Date.now(),actor:admin.uid,method:req.method,path:actionPath.slice(0,240),status:res.statusCode});}catch{console.error('Admin audit persistence failed');}
+    });
+    next();
+  });
+  function applyPlatformControls(){
+    const c=store.getConfig();
+    const closed=platformClosed(c);
+    if(closed||c.textChatDisabled||c.matchingPaused)for(const id of getOnlineSet()){if(isVisitorInQueue(id))sendToVisitor(id,{type:'queue:left'});removeFromQueues(id);}
+    if(closed||c.textChatDisabled){for(const id of getOnlineSet())stopParticipantChat(id);}
+    if(closed||c.textChatDisabled||!c.limitedLobbyEnabled)limitedLobby.clear();
+    enforceMediaPolicy();
+  }
+  let lastClosure=platformClosed(store.getConfig());
+  setInterval(()=>{const closed=platformClosed(store.getConfig());if(closed!==lastClosure){lastClosure=closed;applyPlatformControls();publishMediaAvailability();broadcastOnlineStats();broadcastDisplayRefresh();}},1000).unref();
+  app.get('/api/platform/notices',(req,res)=>{
+    recordServed(req,publicDisplayItems().filter(x=>x.source==='announcement'));
+    res.setHeader('Cache-Control','no-store');res.json({serverNow:Date.now(),announcements:store.activeAnnouncements(),supplementalPolicy:store.getConfig().supplementalPolicy||'',closed:platformClosed(store.getConfig()),entryPaused:!!store.getConfig().newEntryDisabled});
+  });
+  app.post('/api/admin/announcements',requireAdmin,(req,res)=>{
+    const p=z.object({text:z.string().trim().min(2).max(500),emergency:z.boolean(),startsAt:z.number().int().nonnegative(),endsAt:z.number().int().positive()}).strict().safeParse(req.body);
+    if(!p.success||p.data.endsAt<=Math.max(Date.now(),p.data.startsAt)||p.data.endsAt-p.data.startsAt>366*86400000){res.status(400).json({error:'Invalid announcement times or text.'});return;}
+    const a=store.addAnnouncement(p.data);if(!a){res.status(409).json({error:'Remove an old announcement first.'});return;}broadcastDisplayRefresh();res.json({announcement:a});
+  });
+  app.post('/api/admin/announcements/reset',requireAdmin,(req,res)=>{
+    if(!z.object({confirm:z.literal('RESET_ALL_MESSAGES')}).strict().safeParse(req.body).success){res.status(400).json({error:'Confirm resetting all announcements.'});return;}
+    const removed=store.clearAnnouncements();
+    broadcastDisplayRefresh();res.json({ok:true,removed});
+  });
+  app.delete('/api/admin/announcements/:id',requireAdmin,(req,res)=>{store.removeAnnouncement(String(req.params.id));broadcastDisplayRefresh();res.json({ok:true});});
+  app.post('/api/admin/badges/:id',requireAdmin,(req,res)=>{
+    const p=z.object({name:z.enum(MANUAL_BADGES),action:z.enum(['assign','remove']),expiresAt:z.number().int().positive().nullable()}).strict().safeParse(req.body);
+    const admin=(req as Request&{adminUser:VerifiedAdmin}).adminUser;
+    if(!p.success||(p.data.action==='assign'&&p.data.expiresAt!==null&&(p.data.expiresAt<=Date.now()||p.data.expiresAt>Date.now()+366*86400000))){res.status(400).json({error:'Invalid badge or expiry.'});return;}
+    const id=String(req.params.id);
+    const result=store.changeBadge(id,p.data.name,p.data.action,p.data.expiresAt,admin.uid);
+    if(!result){res.status(404).json({error:'Visitor not found or not currently eligible for a badge award.'});return;}
+    const v=store.getVisitor(id);
+    if(v&&result.changed){publishDisplayName(v);sendToVisitor(id,{type:'notice:update'});}
+    res.json({badges:store.badgesFor(id),...result});
+  });
+  app.post('/api/admin/verifications/eligible',requireAdmin,(_req,res)=>{
+    if(platformClosed(store.getConfig())){res.status(409).json({error:'Verification paused during maintenance.'});return;}
+    let approved=0;
+    for(const item of store.getManualVerificationRequests().filter(r=>r.status==='pending'&&r.assuranceConfirmed&&r.selfieScreen==='passed')){
+      const v=store.approveAutomaticVerification(item.visitorId,item.requestId);
+      if(v){approved++;publishDisplayName(v);}
+    }
+    tryMatchInQueue('text');res.json({approved});
+  });
   app.disable('x-powered-by');
   app.use((_req,res,next)=>{res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Referrer-Policy','same-origin');res.setHeader('X-Frame-Options','SAMEORIGIN'); next();});
-  // Keep each traffic class bounded. Visitor tabs sharing a network must not
-  // exhaust the admin request budget; admin endpoints still require Firebase auth.
+  // Anonymous traffic and admin each keep the original bounded IP budget.
+  // Signed, existing visitors get per-session budgets, plus an aggregate
+  // network ceiling. Games have a separate bucket from chat background polls
+  // so a busy Wi-Fi/NAT cannot exhaust a player's game budget.
   app.use('/api',(req,res,next)=>{
-    const scope=/^\/admin(?:\/|$)/i.test(req.path)?'admin':'visitor';
-    const key='http:'+scope+':'+visitorNetworkIp(req);
-    if(!withinRate(key,240,60000)){
-      const bucket=rateBuckets.get(key)!;
-      const retryAfter=Math.max(1,Math.ceil((bucket.start+60000-Date.now())/1000));
-      res.setHeader('Retry-After',String(retryAfter));
-      res.setHeader('Cache-Control','private, no-store');
-      res.status(429).json({error:'Too many requests. Please retry shortly.',code:'RATE_LIMITED',retryAfter});
-      return;
+    const ip=visitorNetworkIp(req),scope=/^\/admin(?:\/|$)/i.test(req.path)?'admin':'visitor';
+    if(scope==='admin'){
+      const key='http:admin:'+ip;
+      if(!withinRate(key,240,60000)){rateLimitReply(res,key);return;}
+      next();return;
     }
+    const id=extractVisitorIdFromRequest(req);
+    if(!id||!store.getVisitor(id)){
+      const key='http:visitor:'+ip;
+      if(!withinRate(key,240,60000)){rateLimitReply(res,key);return;}
+      next();return;
+    }
+    const game=/^\/games\/?$/i.test(req.path);
+    const category=game?'game':/^\/watch\/?$/i.test(req.path)?'watch':/^\/display\/receipts\/?$/i.test(req.path)?'display':'session';
+    const networkKey='http:'+category+':network:'+ip;
+    const sessionKey='http:'+category+':visitor:'+id;
+    // Limits remain enforced even when callers rotate visitor cookies.
+    const perVisitor=category==='game'?210:category==='watch'?180:category==='display'?60:240;
+    const perNetwork=category==='game'||category==='watch'?2400:category==='display'?1200:2400;
+    if(!withinRate(networkKey,perNetwork,60000)){rateLimitReply(res,networkKey);return;}
+    if(!withinRate(sessionKey,perVisitor,60000)){rateLimitReply(res,sessionKey);return;}
     next();
   });
 
@@ -565,45 +774,56 @@ async function startServer() {
     res.json({
       ok: true,
       service: 'VibeMatch BD',
+      bootId:serverBootId,
       online: getOnlineSet().size,
       activeRooms: rooms.size,
-      maintenanceMode: store.getConfig().maintenanceMode,
+      maintenanceMode: platformClosed(store.getConfig()),
     });
   });
 
   // Public platform overview (no PII)
+  // Public feed exposes only active, non-targeted, plain-text campaigns.
+  app.get('/api/advertisements',(req,res)=>{
+    recordServed(req,publicDisplayItems().filter(x=>x.source==='advertisement'));
+    const serverNow=Date.now();res.setHeader('Cache-Control','no-store');res.json({advertisements:store.activeAdvertisements(serverNow),serverNow});
+  });
+
+  app.post('/api/advertisements/impression',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req),p=z.object({ids:z.array(z.string().max(80)).max(10)}).strict().safeParse(req.body);
+    if(!id||!store.getVisitor(id)){res.status(401).json({error:'Session required.'});return;}
+    if(!p.success){res.status(400).json({error:'Invalid campaign list.'});return;}
+    if(withinRate('ad-impression:'+id,12,60000))for(const adId of new Set(p.data.ids)){if(store.recordAdImpression(adId,id))displays.acknowledge(id,{source:'advertisement',id:adId,stage:'displayed'});}
+    res.json({ok:true});
+  });
   app.get('/api/stats/public', (_req, res) => {
-    const live = buildLivePresenceSnapshot();
-    const snap = store.getAdminSnapshot(
-      live.onlineSet,
-      rooms.size,
-      { text: queues.text.length, voice: queues.voice.length, video: queues.video.length },
-      { spectators: live.spectators, activeRoomsList: live.activeRoomsList, statusByVisitor: live.statusByVisitor }
-    );
-    res.json({
-      onlineVisitors: snap.metrics.onlineVisitors,
-      spectatorCount: snap.metrics.spectatorCount,
-      activeRooms: snap.metrics.activeRooms,
-      totalMatches: snap.metrics.totalMatches,
-      totalFriendships: snap.metrics.totalFriendships,
-      messagesBlocked: snap.metrics.messagesBlocked,
-      maintenanceMode: snap.config.maintenanceMode,
-      welcomeNotice: snap.config.welcomeNotice,
-    });
+    const onlineSet=getOnlineSet();
+    let spectatorCount=0;
+    for(const id of onlineSet){
+      if(store.getVisitor(id)&&!userRoom.has(id)&&!isVisitorInQueue(id)&&presenceMeta.get(id)?.currentView!=='admin')spectatorCount++;
+    }
+    res.json(store.getPublicStats(onlineSet.size,spectatorCount,rooms.size));
   });
 
   // Bootstrap persistent visitor identity + automatic country detection
   app.post('/api/session/bootstrap', async (req: Request, res: Response) => {
-    if(!withinRate('bootstrap:'+visitorNetworkIp(req),30,60000)){res.status(429).json({error:'Too many new sessions.'});return;}
+    const existingId=extractVisitorIdFromRequest(req);
+    const returning=!!existingId&&!!store.getVisitor(existingId);
+    const key=returning?'bootstrap:visitor:'+existingId:'bootstrap:new:'+visitorNetworkIp(req);
+    if(!withinRate(key,30,60000)){rateLimitReply(res,key);return;}
     const schema = z.object({ timezone: z.string().max(80).optional() });
     const parsed = schema.safeParse(req.body || {});
     const tz = parsed.success ? parsed.data.timezone : undefined;
     const country = await detectCountryFromRequest(req, tz);
     const formerId=extractVisitorIdFromRequest(req);
+    if((!formerId||store.canRecoverRemovedVisitor(formerId))&&(store.getConfig().newEntryDisabled||platformClosed(store.getConfig()))){res.status(503).json({error:'New entry is temporarily paused.'});return;}
     const formerCountry=formerId?store.getVisitor(formerId)?.country:undefined;
     const visitor = getOrResolveVisitor(req, res, country);
     if(!visitor){res.status(410).json({code:"VISITOR_REMOVED",error:"Your visitor account was removed by an administrator."});return;}
     if(formerCountry&&(formerCountry.code!==visitor.country.code||formerCountry.source!==visitor.country.source))publishDisplayName(visitor);
+    // Each successful page bootstrap starts a clean visitor-facing admin inbox.
+    // This does not change the visitor ID, verification, restrictions or admin history.
+    store.startVisitorMessageSession(visitor.visitorId);
+    sendToVisitor(visitor.visitorId,{type:'support:update'});
     // Re-issue cookie to keep expiry fresh
     setVisitorCookie(res, visitor.visitorId);
     const wsTicket = issueWsTicket(visitor.visitorId);
@@ -611,7 +831,7 @@ async function startServer() {
       profile: toPublicProfile(visitor),
       friends: modeAllowed('text',visitor.visitorId) ? buildFriendsList(visitor.visitorId) : [],
       wsTicket,
-      maintenanceMode: store.getConfig().maintenanceMode,
+      maintenanceMode: platformClosed(store.getConfig()),
       welcomeNotice: store.getConfig().welcomeNotice,
     });
   });
@@ -623,11 +843,26 @@ async function startServer() {
       res.status(visitorId?410:401).json({code:visitorId?'VISITOR_REMOVED':'SESSION_REQUIRED',error:visitorId?'Your visitor account was removed by an administrator.':'Visitor session not initialized.'});
       return;
     }
+    store.ensureVisitorMessageSession(visitorId);
     res.json({ wsTicket: issueWsTicket(visitorId) });
   });
 
-  // Manual verification: capture and submit for restricted administrator review.
+  app.get('/api/lobby',(req,res)=>{
+    const v=resolveLobbyVisitor(req,res);if(!v)return;
+    res.json(limitedLobby.snapshot(v.visitorId));
+  });
+  app.post('/api/lobby/messages',(req,res)=>{
+    const v=resolveLobbyVisitor(req,res);if(!v)return;
+    const parsed=z.object({phraseId:z.string().max(32),acceptedRules:z.literal(true)}).strict().safeParse(req.body);
+    if(!parsed.success||!LOBBY_PHRASES.some(p=>p.id===parsed.data.phraseId)){res.status(400).json({error:'Choose a message from the provided list.'});return;}
+    if(!withinRate('lobby-visitor:'+v.visitorId,5,60_000)||!withinRate('lobby-network:'+visitorNetworkIp(req),30,60_000)||!withinRate('lobby-global',150,60_000)||!limitedLobby.append(v.visitorId,parsed.data.phraseId)){
+      res.setHeader('Retry-After','8');res.status(429).json({error:'Please pause before sending another message.'});return;
+    }
+    res.status(201).json(limitedLobby.snapshot(v.visitorId));
+  });
+  // Capture and submit for local screening and/or administrator review.
   app.post('/api/verify/selfie', async (req: Request, res: Response) => {
+    if(store.getConfig().newEntryDisabled||platformClosed(store.getConfig())){res.status(503).json({error:'New verification is temporarily paused.'});return;}
     const visitorId = extractVisitorIdFromRequest(req);
     if (!visitorId) {
       res.status(401).json({ error: 'Session missing. Please refresh the page.' });
@@ -650,6 +885,7 @@ async function startServer() {
       imageDataUrl: z.string().min(100).max(6_000_000),
       consentConfirmed: z.literal(true),
       retentionConsentConfirmed: z.literal(true),
+      localScreenConsentConfirmed:z.boolean().optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -674,7 +910,7 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid image file. Capture a new selfie.' });
       return;
     }
-    // Local manual submission; never auto-approve.
+    // Every submission starts as pending; only server-side decisions can approve.
     if(!withinRate('selfie:'+visitorId,5,3600000)){res.status(429).json({error:'Too many verification attempts. Please retry later.'});return;}
     try {
       if ((visitor.verified && visitor.verificationStatus!=='reupload_required') || visitor.verificationStatus === 'pending') {
@@ -683,14 +919,15 @@ async function startServer() {
       }
       if(store.isExactPreviousSelfie(visitorId,img.data)){res.status(409).json({error:'This is the same image as before. Capture a new selfie.'});return;}
       const wasReupload=visitor.verificationStatus==='reupload_required';
-      const updated = store.submitManualVerification(visitorId, parsed.data.gender as Gender, img.mimeType, img.data);
+      const updated = store.submitManualVerification(visitorId, parsed.data.gender as Gender, img.mimeType, img.data, parsed.data.localScreenConsentConfirmed===true);
       if (!updated) {
         res.status(409).json({ error: 'Verification submission is not available.' });
         return;
       }
       sendToVisitor(visitorId,{type:'profile:update',profile:toPublicProfile(updated)});
       if(wasReupload)sendToVisitor(visitorId,{type:'support:update'});
-      res.status(202).json({ profile: toPublicProfile(updated) });
+      res.status(202).json({ profile: toPublicProfile(updated), limitedLobbyAvailable:lobbyAllowed(updated) });
+      void processVerificationQueue();
       const bot=process.env.ADMIN_TELEGRAM_BOT_TOKEN?.trim(), chat=process.env.ADMIN_TELEGRAM_CHAT_ID?.trim();
       if(bot && chat && /^\d+:[A-Za-z0-9_-]+$/.test(bot) && /^-?\d+$/.test(chat)){
         void fetch('https://api.telegram.org/bot'+bot+'/sendMessage',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({chat_id:chat,text:'VibeMatch BD: New verification request. Open your admin dashboard to review.'}),signal:AbortSignal.timeout(8000)}).then(r=>{if(!r.ok)console.warn('Admin alert delivery failed.');}).catch(()=>console.warn('Admin alert delivery failed.'));
@@ -698,6 +935,60 @@ async function startServer() {
     } catch {
       res.status(500).json({ error: 'Unable to save your selfie. Please try again later.' });
     }
+  });
+
+  // Explicit visitor consent initiates a short-lived handoff to the configured
+  // verifier. The verifier must authenticate server-to-server to access the
+  // exact original selfie, and match it to a fresh live age-eligible subject.
+  app.post('/api/verify/assurance/start',(req,res)=>{
+    res.setHeader('Cache-Control','private, no-store');
+    const id=extractVisitorIdFromRequest(req),v=id&&store.getVisitor(id);
+    const provider=verifierUrl();
+    if(!bridgeEnabled()||!provider){res.status(503).json({error:'Automatic age verification is not configured.'});return;}
+    if(!v||!eligibility(v)||req.body?.consent!==true){res.status(409).json({error:'Automatic verification is not available for this request.'});return;}
+    if(!withinRate('assurance-start:'+v.visitorId,5,60000)){res.status(429).json({error:'Please try again shortly.'});return;}
+    const photo=store.readVerificationPhoto(v.visitorId);
+    const c=photo&&assuranceBridge.start(v.visitorId,v.verificationRequestId!,photoDigest(photo.buffer));
+    if(!c){res.status(503).json({error:'Verification temporarily unavailable.'});return;}
+    provider.searchParams.set('challenge',c.id);
+    res.json({url:provider.toString()});
+  });
+  app.post('/api/verify/assurance/photo',(req,res)=>{
+    res.setHeader('Cache-Control','private, no-store');
+    const parsed=z.object({challenge:z.string().regex(/^[A-Za-z0-9_-]{43}$/),signature:z.string().max(64)}).safeParse(req.body);
+    if(!parsed.success||!photoAuthorization(parsed.data.challenge,parsed.data.signature,process.env.VERIFICATION_ASSURANCE_SECRET||'')){res.status(403).json({error:'Verifier authentication failed.'});return;}
+    const c=assuranceBridge.get(parsed.data.challenge),photo=usableChallenge(c);
+    if(!c||!photo){res.status(409).json({error:'Verification expired or changed.'});return;}
+    c.photoRead=true;
+    res.setHeader('Content-Type',photo.contentType);
+    res.setHeader('X-Verification-Visitor',c.visitorId);
+    res.setHeader('X-Verification-Request',c.requestId);
+    res.setHeader('X-Verification-Photo-Digest',c.digest);
+    res.send(photo.buffer);
+  });
+  app.post('/api/verify/assurance/complete',(req,res)=>{
+    res.setHeader('Cache-Control','private, no-store');
+    const parsed=z.object({challenge:z.string().regex(/^[A-Za-z0-9_-]{43}$/),proof:z.string().max(2048)}).safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'Invalid verification response.'});return;}
+    const c=assuranceBridge.get(parsed.data.challenge);
+    if(!c||!c.photoRead||!usableChallenge(c)){res.status(409).json({error:'Verification expired or changed.'});return;}
+    const exp=validateAssurance(parsed.data.proof,c.visitorId,c.requestId,process.env.VERIFICATION_ASSURANCE_SECRET||'',Date.now(),{challenge:c.id,digest:c.digest});
+    if(!exp||!store.saveAssurance(c.visitorId,c.requestId,exp)){res.status(403).json({error:'Independent assurance could not be confirmed.'});return;}
+    assuranceBridge.consume(c.id);
+    res.status(202).json({ok:true});void processVerificationQueue();
+  });
+
+  // Optional integration for a trusted independent verifier. The browser may
+  // deliver the signed proof, but cannot mint it. No vendor or signing key is bundled.
+  app.post('/api/verify/assurance', (req,res)=>{
+    if(verifierUrl()){res.status(409).json({error:'Use the configured automatic verification flow.'});return;}
+    const id=extractVisitorIdFromRequest(req);const v=id&&store.getVisitor(id);
+    if(!v||!v.verificationRequestId||v.verificationStatus!=='pending'){res.status(409).json({error:'No pending verification.'});return;}
+    if(!withinRate('assurance:'+v.visitorId,10,60000)){res.status(429).json({error:'Try again later.'});return;}
+    const parsed=z.object({proof:z.string().max(2048)}).safeParse(req.body);
+    const exp=parsed.success?validateAssurance(parsed.data.proof,v.visitorId,v.verificationRequestId,process.env.VERIFICATION_ASSURANCE_SECRET||''):null;
+    if(!exp||!store.saveAssurance(v.visitorId,v.verificationRequestId,exp)){res.status(403).json({error:'Independent assurance could not be confirmed.'});return;}
+    res.status(202).json({ok:true});void processVerificationQueue();
   });
 
   app.get('/api/verify/status', (req, res) => {
@@ -708,7 +999,7 @@ async function startServer() {
       return;
     }
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ profile: toPublicProfile(visitor) });
+    res.json({ profile: toPublicProfile(visitor), automaticVerificationAvailable:bridgeEnabled()&&eligibility(visitor), limitedLobbyAvailable:lobbyAllowed(visitor) });
   });
 
   function callPeer(id:string,context:{roomId?:string;friendshipId?:string}):string|null{
@@ -721,6 +1012,82 @@ async function startServer() {
     const f=store.getFriendshipById(context.friendshipId!);
     return f?.userA===id?f.userB:f?.userB===id?f.userA:null;
   }
+  const gameContext=z.object({roomId:z.string().min(1).max(100).optional(),friendshipId:z.string().min(1).max(100).optional()}).strict().refine(c=>!!c.roomId!==!!c.friendshipId);
+  const gameAction=z.discriminatedUnion('action',[
+    z.object({action:z.literal('invite'),kind:z.enum(GAME_KINDS),mode:z.enum(['classic','quick']).optional()}).strict(),
+    ...(['accept','decline','exit','rematch','roll'] as const).map(action=>z.object({action:z.literal(action),id:z.string().max(100),revision:z.number().int().positive()}).strict()),
+    z.object({action:z.literal('move'),id:z.string().max(100),revision:z.number().int().positive(),index:z.number().int().min(0).max(8)}).strict(),
+    z.object({action:z.literal('pick'),id:z.string().max(100),revision:z.number().int().positive(),pick:z.enum(['rock','paper','scissors'])}).strict(),
+  ]);
+  function gamePair(id:string,ctx:{roomId?:string;friendshipId?:string}){
+    const peer=callPeer(id,ctx);
+    if(!peer||!modeAllowed('text',id)||!modeAllowed('text',peer)||!store.hasTextReviewConsent(id)||!store.hasTextReviewConsent(peer)||store.isBlockedEitherWay(id,peer))return null;
+    return {peer,members:[id,peer].sort() as [string,string],key:ctx.roomId?'room:'+ctx.roomId:'friend:'+ctx.friendshipId};
+  }
+  setInterval(()=>vibePlay.sweep((key,members,kind)=>{
+    if(!enabledGames().includes(kind))return false;
+    const ctx=key.startsWith('room:')?{roomId:key.slice(5)}:{friendshipId:key.slice(7)};
+    return !!gamePair(members[0],ctx)&&callPeer(members[0],ctx)===members[1];
+  }),10000).unref();
+  app.get('/api/games',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req),ctx=gameContext.safeParse(req.query);
+    if(!id||!ctx.success){res.status(400).json({error:'Conversation required.'});return;}
+    const pair=gamePair(id,ctx.data);
+    if(!pair){res.status(403).json({error:'Game unavailable for this conversation.'});return;}
+    if(!withinRate('game-state:'+id,120,60000)){rateLimitReply(res,'game-state:'+id,'Game sync is temporarily paused. It will recover automatically.','GAME_RATE_LIMITED');return;}
+    const online=!!clients.get(pair.peer)?.size,enabled=enabledGames();
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({game:vibePlay.state(pair.key,pair.members,id,online,enabled),enabled,peerOnline:online});
+  });
+  app.post('/api/games',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req),p=z.object({context:gameContext,command:gameAction}).strict().safeParse(req.body);
+    if(!id||!p.success){res.status(400).json({error:'Invalid game action.'});return;}
+    const pair=gamePair(id,p.data.context);
+    if(!pair){res.status(403).json({error:'Game unavailable for this conversation.'});return;}
+    if(!withinRate('game-action:'+id,90,60000)){rateLimitReply(res,'game-action:'+id,'Game actions are temporarily paused. Please wait.','GAME_RATE_LIMITED');return;}
+    if((p.data.command.action==='invite'||p.data.command.action==='rematch')&&!withinRate('game-invite:'+id,5,60000)){rateLimitReply(res,'game-invite:'+id,'Please wait before inviting again.','GAME_INVITE_RATE_LIMITED');return;}
+    const enabled=enabledGames(),online=!!clients.get(pair.peer)?.size;
+    try{
+      const game=vibePlay.action(pair.key,pair.members,id,online,enabled,p.data.command as GameAction);
+      // The acting tab receives the authoritative response; the peer gets an immediate update.
+      sendToVisitor(pair.peer,{type:'game:update'});
+      res.setHeader('Cache-Control','private, no-store');res.json({game,enabled,peerOnline:online});
+    }catch(e){if(e instanceof GameError){res.status(409).json({error:e.message});return;}throw e;}
+  });
+  const watchCommand=z.discriminatedUnion('action',[
+    z.object({action:z.literal('invite'),url:z.string().trim().min(1).max(512)}).strict(),
+    ...(['accept','decline','exit'] as const).map(action=>z.object({action:z.literal(action),id:z.string().max(100),revision:z.number().int().positive()}).strict()),
+    z.object({action:z.literal('sync'),id:z.string().max(100),revision:z.number().int().positive(),playing:z.boolean(),position:z.number().min(0).max(WATCH_MAX_SECONDS)}).strict(),
+  ]);
+  function watchValid(key:string,members:[string,string]){
+    const ctx=key.startsWith('room:')?{roomId:key.slice(5)}:{friendshipId:key.slice(7)};
+    return watchEnabled()&&!!gamePair(members[0],ctx)&&callPeer(members[0],ctx)===members[1]&&members.every(id=>!!clients.get(id)?.size);
+  }
+  setInterval(()=>notifyWatch(vibeWatch.sweep(watchValid)),10000).unref();
+  app.get('/api/watch',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req),ctx=gameContext.safeParse(req.query);
+    if(!id||!ctx.success){res.status(400).json({error:'Conversation required.'});return;}
+    const pair=gamePair(id,ctx.data);
+    if(!pair){res.status(403).json({error:'Watch unavailable for this conversation.'});return;}
+    if(!withinRate('watch-state:'+id,120,60000)){rateLimitReply(res,'watch-state:'+id);return;}
+    const peerOnline=!!clients.get(pair.peer)?.size,enabled=watchEnabled();
+    res.setHeader('Cache-Control','private, no-store');
+    res.json({watch:vibeWatch.state(pair.key,pair.members,id,enabled,peerOnline),enabled,peerOnline,serverNow:Date.now()});
+  });
+  app.post('/api/watch',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req),p=z.object({context:gameContext,command:watchCommand}).strict().safeParse(req.body);
+    if(!id||!p.success){res.status(400).json({error:'Invalid watch action.'});return;}
+    const pair=gamePair(id,p.data.context);
+    if(!pair||!clients.get(id)?.size){res.status(403).json({error:'An eligible online conversation is required.'});return;}
+    if(!withinRate('watch-action:'+id,60,60000)){rateLimitReply(res,'watch-action:'+id);return;}
+    if(p.data.command.action==='invite'&&!withinRate('watch-invite:'+id,5,60000)){rateLimitReply(res,'watch-invite:'+id,'Please wait before inviting again.');return;}
+    const peerOnline=!!clients.get(pair.peer)?.size,enabled=watchEnabled();
+    try{
+      const watch=vibeWatch.action(pair.key,pair.members,id,enabled,peerOnline,p.data.command as WatchAction);
+      notifyWatch(pair.members);res.setHeader('Cache-Control','private, no-store');
+      res.json({watch,enabled,peerOnline,serverNow:Date.now()});
+    }catch(e){if(e instanceof WatchError){res.status(409).json({error:e.message});return;}throw e;}
+  });
   function callAccessView(id:string,peerId:string,context:{roomId?:string;friendshipId?:string}):CallApprovalView{
     const room=context.roomId?rooms.get(context.roomId):undefined;
     const call=context.roomId?activeRoomCalls.get(context.roomId):activeFriendCalls.get(context.friendshipId!);
@@ -854,6 +1221,21 @@ async function startServer() {
   });
 
   // Friends list & history
+  // Only the signed-in visitor may edit their allowlisted avatar and interests.
+  // Nicknames remain administrator-controlled; no free-text or media uploads.
+  app.patch('/api/profile/vibe',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req);
+    if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
+    if(!modeAllowed('text',id)){res.status(403).json({error:'Approved and unrestricted access required.'});return;}
+    if(!withinRate('vibe-profile:'+id,15,60000)){res.status(429).json({error:'Please wait before editing again.'});return;}
+    const parsed=z.object({avatar:z.enum(AVATARS),interests:z.array(z.enum(INTERESTS)).max(5)}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'Choose a supported avatar and up to five interests.'});return;}
+    const v=store.updateVibeProfile(id,parsed.data.avatar,parsed.data.interests);
+    if(!v){res.status(404).json({error:'Visitor unavailable.'});return;}
+    publishDisplayName(v);res.json({profile:toPublicProfile(v)});
+    tryMatchInQueue('text');
+  });
+
   app.get('/api/friends', (req: Request, res: Response) => {
     const visitorId = extractVisitorIdFromRequest(req);
     if (!visitorId || !store.getVisitor(visitorId)) {
@@ -895,7 +1277,7 @@ async function startServer() {
     const peerId = friendship.userA === visitorId ? friendship.userB : friendship.userA;
     const call=activeFriendCalls.get(fid);
     if(call){endedCallFeedback(fid,call,true);activeFriendCalls.delete(fid);for(const member of [call.callerId,call.calleeId])sendToVisitor(member,{type:'friend_call:ended',friendshipId:fid});revokeInactiveCredentials();}
-    store.removeFriendship(fid, visitorId);
+    store.removeFriendship(fid, visitorId);notifyWatch(vibeWatch.endKey("friend:"+fid));
     sendToVisitor(peerId, { type: 'friend:removed', friendshipId: fid });
     res.json({ ok: true });
   });
@@ -963,7 +1345,7 @@ async function startServer() {
     });
 
     if (parsed.data.alsoBlock) {
-      store.blockVisitor(visitorId, parsed.data.reportedId);
+      store.blockVisitor(visitorId, parsed.data.reportedId);notifyWatch(vibeWatch.sweep(watchValid));
       sendToVisitor(parsed.data.reportedId,{type:'friend:removed',visitorId});
       endCallsFor(visitorId);
       leaveCurrentRoom(visitorId, 'blocked');
@@ -985,7 +1367,7 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid visitor ID.' });
       return;
     }
-    store.blockVisitor(visitorId, parsed.data.blockedId);
+    store.blockVisitor(visitorId, parsed.data.blockedId);notifyWatch(vibeWatch.sweep(watchValid));
     endCallsFor(visitorId);
     const currentRoomId = userRoom.get(visitorId);
     if (currentRoomId) {
@@ -1002,10 +1384,11 @@ async function startServer() {
   app.post('/api/chat/text-review-consent',(req,res)=>{
     const id=extractVisitorIdFromRequest(req);
     if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
-    const p=z.object({accepted:z.boolean(),version:z.literal(TEXT_REVIEW_POLICY_VERSION)}).safeParse(req.body);
+    const p=z.object({accepted:z.boolean(),version:z.literal(TEXT_REVIEW_POLICY_VERSION),entry:z.object({gender:z.enum(GENDER_OPTIONS),localScreenConsent:z.boolean(),adultConfirmed:z.literal(true),retentionConfirmed:z.literal(true)}).optional()}).safeParse(req.body);
     if(!p.success){res.status(400).json({error:'Review the current text moderation policy.'});return;}
-    if(!store.setTextReviewConsent(id,p.data.accepted)){res.status(404).json({error:'Visitor unavailable.'});return;}
+    if(!store.setTextReviewConsent(id,p.data.accepted,p.data.entry?{gender:p.data.entry.gender,localScreenConsent:p.data.entry.localScreenConsent}:undefined)){res.status(404).json({error:'Visitor unavailable.'});return;}
     if(!p.data.accepted){
+      notifyWatch(vibeWatch.endVisitor(id));
       removeFromQueues(id);
       const rid=userRoom.get(id);
       if(rid){leaveCurrentRoom(id,'safety');sendToVisitor(id,{type:'room:ended',roomId:rid,reason:'safety'});}
@@ -1080,7 +1463,16 @@ async function startServer() {
     stopParticipantChat(room.userA);res.json({ok:true});
   });
 
-  app.get('/api/admin/dashboard', requireAdmin, (_req, res) => {
+  app.post('/api/admin/verification-presence',requireAdmin,(req,res)=>{
+    const p=z.object({tab:z.string().regex(/^[a-zA-Z0-9_-]{16,80}$/),active:z.boolean()}).safeParse(req.body);
+    if(!p.success){res.status(400).json({error:'Invalid review presence.'});return;}
+    const admin=(req as Request&{adminUser:VerifiedAdmin}).adminUser;
+    reviewPresence.touch(admin.uid,p.data.tab,p.data.active);
+    res.setHeader('Cache-Control','private, no-store');res.json(engineStatus());
+  });
+
+  app.get('/api/admin/dashboard', requireAdmin, (req, res) => {
+    try {
     const live = buildLivePresenceSnapshot();
     const snapshot = store.getAdminSnapshot(
       live.onlineSet,
@@ -1097,7 +1489,90 @@ async function startServer() {
       }
     );
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({...snapshot,turnBudget:currentBudget()});
+    res.json({...snapshot,reports:[...snapshot.reports].sort((a,b)=>reportPriority(b)-reportPriority(a)||a.createdAt.localeCompare(b.createdAt)),control:{health:systemHealth(),restartAvailable,adminRole:getAdminRole((req as Request&{adminUser:VerifiedAdmin}).adminUser.email)??undefined,announcements:store.getAnnouncements(),audit:store.getAdminAudit(),badgeHistory:store.getBadgeHistory(),badges:store.badgeOverview()},turnBudget:currentBudget(),verificationEngine:engineStatus(),limitedLobby:limitedLobby.snapshot()});
+    }catch(error){
+      console.error('[admin-dashboard] ADMIN_SNAPSHOT_FAILED',error instanceof Error?error.name:'unknown');
+      res.status(500).json({error:'Unable to generate the admin snapshot.',code:'ADMIN_SNAPSHOT_FAILED'});
+    }
+  });
+
+  const adminAccessEmail=z.string().trim().max(254).email().transform(v=>v.toLowerCase()).refine(v=>/^[^@]+@(?:gmail\.com|googlemail\.com)$/.test(v),'Enter the exact Gmail address used for Google sign-in.');
+  function adminAccessState():AdminAccessState{
+    const configured=configuredAdminEmails();
+    return {
+      passwordConfigured:!!readAdminPasswordRecord(),
+      accounts:[
+        ...configured.map((email,i)=>({email,role:i===0?'owner' as const:'admin' as const,source:'configured' as const})),
+        ...store.getManagedAdmins().filter(grant=>!configured.includes(grant.email)).map(grant=>({...grant,role:'admin' as const,source:'managed' as const})),
+      ],
+      history:store.getAdminAccessHistory(),
+    };
+  }
+  // An authenticated owner still needs a fresh password for every mutation.
+  // The password is never included in the audit event or retained in req.body.
+  async function requireAdminAccessPassword(req:Request,res:Response,next:NextFunction){
+    let password:unknown=req.body?.password;
+    if(req.body&&typeof req.body==='object')delete req.body.password;
+    try{
+      const record=readAdminPasswordRecord();
+      if(!record){res.status(409).json({code:'ADMIN_PASSWORD_NOT_CONFIGURED',error:'Owner Security Password is not configured. Run npm run setup:admin-password in the server terminal.'});return;}
+      if(!isValidOwnerPassword(password)){res.status(400).json({code:'ADMIN_PASSWORD_REQUIRED',error:'Enter the Owner Security Password (15–128 characters).'});return;}
+      const attempt=store.reserveAdminPasswordAttempt(record.salt);
+      if(!attempt.allowed){res.setHeader('Retry-After',String(attempt.retryAfter));res.status(423).json({code:'ADMIN_PASSWORD_LOCKED',error:'Too many password attempts. Try again in '+Math.ceil(attempt.retryAfter/60)+' minute(s).'});return;}
+      const verified=await verifyAdminPassword(password,record);
+      password=undefined;
+      if(!verified){res.status(403).json({code:'ADMIN_PASSWORD_INCORRECT',error:'Incorrect Owner Security Password.'});return;}
+      // Reject a password that was rotated while its hash was being computed.
+      const current=readAdminPasswordRecord();
+      if(!current||current.salt!==record.salt||current.hash!==record.hash){res.status(409).json({error:'Security password changed. Please try again.'});return;}
+      store.clearAdminPasswordAttempts(record.salt);
+      next();
+    }catch{res.status(500).json({error:'Security password could not be verified. Admin access was not changed.'});}
+    finally{password=undefined;}
+  }
+
+  app.get('/api/admin/access',requireAdmin,requireOwner,(_req,res)=>res.json(adminAccessState()));
+  app.post('/api/admin/access',requireAdmin,requireOwner,requireAdminAccessPassword,(req,res)=>{
+    const parsed=z.object({email:adminAccessEmail,confirm:z.literal('GRANT')}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'Provide a valid Gmail address and grant confirmation.'});return;}
+    const {email}=parsed.data,actor=(req as Request&{adminUser:VerifiedAdmin}).adminUser;
+    if(getAdminRole(email)){res.status(409).json({error:'This address already has administrator access.'});return;}
+    if(!store.grantAdmin(email,actor.email)){res.status(409).json({error:'Unable to grant access. The managed admin limit is 100.'});return;}
+    res.status(201).json(adminAccessState());
+  });
+  app.post('/api/admin/access/revoke',requireAdmin,requireOwner,requireAdminAccessPassword,(req,res)=>{
+    const parsed=z.object({email:adminAccessEmail,confirm:z.literal('REVOKE')}).strict().safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'Provide a valid Gmail address and revoke confirmation.'});return;}
+    const {email}=parsed.data,actor=(req as Request&{adminUser:VerifiedAdmin}).adminUser;
+    if(configuredAdminEmails().includes(email)){res.status(409).json({error:'Configured owner and administrator accounts cannot be changed from the panel.'});return;}
+    if(!store.revokeAdmin(email,actor.email)){res.status(404).json({error:'Managed administrator not found.'});return;}
+    res.json(adminAccessState());
+  });
+
+  let restartScheduled=false;
+  app.post('/api/admin/system/restart',requireAdmin,(req,res)=>{
+    if(req.body?.confirm!=='RESTART'){res.status(400).json({error:'Restart confirmation required.'});return;}
+    if(!restartAvailable){res.status(409).json({error:'Start the server with npm run dev or npm start to enable supervised restart.'});return;}
+    if(restartScheduled){res.status(409).json({error:'Restart already scheduled.'});return;}
+    restartScheduled=true;
+    res.once('finish',()=>{
+      setTimeout(()=>{
+        try{
+          server.close();
+          for(const id of getOnlineSet())stopParticipantChat(id);
+          limitedLobby.clear();revokeInactiveCredentials();
+          for(const sockets of clients.values())for(const ws of sockets)ws.close(1012,'Service restart');
+        }catch(error){console.error('Restart cleanup failed:',error instanceof Error?error.message:'unknown');}finally{
+          // Durable store commits changes synchronously. Supervisor starts a new process.
+          setTimeout(()=>process.exit(75),1500);
+        }
+      },250);
+    });
+    res.status(202).json({ok:true,bootId:serverBootId});
+  });
+  app.post('/api/admin/system/recover-removed',requireAdmin,(req,res)=>{
+    if(req.body?.confirm!=='REOPEN REMOVED'){res.status(400).json({error:'Recovery confirmation required.'});return;}
+    res.json(store.authorizeRemovedVisitorRecovery());
   });
 
   app.post('/api/admin/usage/refresh',requireAdmin,async(_req,res)=>{
@@ -1115,6 +1590,7 @@ async function startServer() {
     }
     if(action==='warning')sendToVisitor(id,{type:'safety:warning',reason:visibleReason});
     if(action!=='warning'&&action!=='lifted'){
+      notifyWatch(vibeWatch.endVisitor(id));
       removeFromQueues(id);endCallsFor(id);leaveCurrentRoom(id,'safety');
       sendToVisitor(id,{type:'safety:terminated',reason:'Account restricted by moderation: '+visibleReason,autoSuspended:true,bannedUntil:record.expiresAt});
       revokeInactiveCredentials();
@@ -1162,7 +1638,7 @@ async function startServer() {
     for (const f of store.getFriendshipsForVisitor(v.visitorId)) peers.add(f.userA === v.visitorId ? f.userB : f.userA);
     for (const peerId of peers) {
       if (!store.isBlockedEitherWay(v.visitorId, peerId)) {
-        sendToVisitor(peerId, {type:'visitor:renamed',visitorId:v.visitorId,displayHandle:v.displayHandle,gender:v.gender||'prefer_not_to_say',country:{...UNKNOWN_COUNTRY}});
+        sendToVisitor(peerId, {type:'visitor:renamed',visitorId:v.visitorId,displayHandle:v.displayHandle,badges:store.badgesFor(v.visitorId),avatar:v.avatar||DEFAULT_AVATAR,interests:v.interests||[],trustScore:store.getTrustScore(v.visitorId),gender:v.gender||'prefer_not_to_say',country:{...UNKNOWN_COUNTRY}});
       }
     }
   }
@@ -1170,21 +1646,49 @@ async function startServer() {
   // Isolated support channel: no visitor-supplied room or recipient on the visitor API.
   const supportSchema=z.object({text:z.string().trim().min(1).max(1200)});
   const supportNoStore=(res:Response)=>res.setHeader('Cache-Control','private, no-store');
+  app.post('/api/display/receipts',(req,res)=>{
+    const visitorId=extractVisitorIdFromRequest(req);
+    const p=z.object({receipts:z.array(z.object({source:z.enum(DISPLAY_SOURCES),id:z.string().min(1).max(100),stage:z.enum(['delivered','displayed'])}).strict()).max(100)}).strict().safeParse(req.body);
+    if(!visitorId||!store.getVisitor(visitorId)){res.status(401).json({error:'Visitor session required.'});return;}
+    if(!p.success){res.status(400).json({error:'Invalid receipt.'});return;}
+    if(!withinRate('display-receipts:'+visitorId,60,60000)){rateLimitReply(res,'display-receipts:'+visitorId,'Display receipts temporarily paused.');return;}
+    let acknowledged=0;for(const receipt of p.data.receipts)if(displays.acknowledge(visitorId,receipt))acknowledged++;
+    supportNoStore(res);res.json({acknowledged});
+  });
+  app.get('/api/admin/display-monitor/:visitorId',requireAdmin,(req,res)=>{
+    const id=String(req.params.visitorId),v=store.getVisitor(id);
+    if(!v){res.status(404).json({error:'Visitor not found.'});return;}
+    const meta=presenceMeta.get(id),online=!!clients.get(id)?.size;
+    const pending=[...publicDisplayItems(),...store.getVisitorNotices(id).map(noticeDisplay),...store.getVisitorSupportMessages(id).filter(n=>n.sender==='admin').map(supportDisplay)];
+    supportNoStore(res);res.json({visitorId:id,handle:v.displayHandle,online,view:online?(meta?.currentView??'landing'):'offline',device:meta?.deviceType??'Unknown',lastActiveAt:meta?.lastActiveAt??null,items:displays.snapshot(id,pending),retentionHours:displays.retentionHours});
+  });
+  app.post('/api/admin/display-monitor/:visitorId/refresh',requireAdmin,(req,res)=>{
+    const id=String(req.params.visitorId);
+    if(!store.getVisitor(id)){res.status(404).json({error:'Visitor not found.'});return;}
+    const admin=(req as Request&{adminUser:VerifiedAdmin}).adminUser;
+    if(!withinRate('display-refresh:'+admin.uid,20,60000)){res.status(429).json({error:'Please wait.'});return;}
+    const online=!!clients.get(id)?.size;
+    if(online){sendToVisitor(id,{type:'support:update'});sendToVisitor(id,{type:'display:refresh'});}
+    supportNoStore(res);res.json({online});
+  });
   app.get('/api/notices',(req,res)=>{
     const id=extractVisitorIdFromRequest(req);
     if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
-    supportNoStore(res);res.json({notices:store.getVisitorNotices(id)});
+    const notices=store.getVisitorNotices(id);displays.served(id,notices.map(noticeDisplay));
+    supportNoStore(res);res.json({notices});
   });
   app.post('/api/notices/dismiss',(req,res)=>{
     const id=extractVisitorIdFromRequest(req),p=z.object({id:z.string().min(5).max(100)}).safeParse(req.body);
     if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
     if(!p.success){res.status(400).json({error:'Invalid notice.'});return;}
+    const notice=store.getVisitorNotices(id).find(n=>n.id===p.data.id);if(notice)displays.dismiss(id,noticeDisplay(notice));
     store.dismissVisitorNotice(id,p.data.id);supportNoStore(res);res.json({ok:true});
   });
   app.get('/api/support/messages',(req,res)=>{
     const id=extractVisitorIdFromRequest(req);
     if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
-    supportNoStore(res);res.json({messages:store.getSupportMessages(id)});
+    const messages=store.getVisitorSupportMessages(id);displays.served(id,messages.filter(n=>n.sender==='admin').map(supportDisplay));
+    supportNoStore(res);res.json({messages});
   });
   app.post('/api/support/messages',(req,res)=>{
     const id=extractVisitorIdFromRequest(req);
@@ -1208,6 +1712,7 @@ async function startServer() {
     const id=String(req.params.visitorId);
     const count=store.clearSupportMessages(id);
     if(count===null){res.status(404).json({error:'Visitor not found.'});return;}
+    displays.clearSupport(id);
     sendToVisitor(id,{type:'support:update'});
     supportNoStore(res);res.json({deleted:count});
   });
@@ -1225,12 +1730,12 @@ async function startServer() {
   app.post('/api/admin/support/:visitorId/reupload',requireAdmin,(req,res)=>{
     const id=String(req.params.visitorId);
     const admin=(req as Request&{adminUser:VerifiedAdmin}).adminUser;
-    const parsed=z.object({reason:z.string().trim().min(3).max(500),pauseChat:z.boolean().default(false)}).safeParse(req.body);
+    const parsed=z.object({reason:z.string().trim().min(3).max(500),pauseChat:z.boolean().default(false),expectedRequestId:z.string().min(1).max(100).optional()}).safeParse(req.body);
     if(!parsed.success){res.status(400).json({error:'Explain why a new selfie is required.'});return;}
     if(!withinRate('admin-reupload:'+admin.uid,30,60000)){res.status(429).json({error:'Please wait.'});return;}
     try{
-      const v=store.requestNewSelfie(id,parsed.data.reason,admin.uid);
-      if(!v){res.status(409).json({error:'No reviewable visitor, or a new selfie is already requested.'});return;}
+      const v=store.requestNewSelfie(id,parsed.data.reason,admin.uid,parsed.data.expectedRequestId);
+      if(!v){res.status(409).json({error:'No reviewable visitor, or this request has changed. Refresh and review the current submission.'});return;}
       stopParticipantChat(id);
       sendToVisitor(id,{type:'profile:update',profile:toPublicProfile(v)});
       sendToVisitor(id,{type:'support:update'});
@@ -1297,6 +1802,7 @@ async function startServer() {
   function removeParticipant(visitorId: string) {
     const removal = store.removeVisitor(visitorId);
     if (!removal.removed) return null;
+    displays.removeVisitor(visitorId);vibePlay.endVisitor(visitorId);notifyWatch(vibeWatch.endVisitor(visitorId));
 
     // Remove from queues and end any active stranger chat room
     removeFromQueues(visitorId);
@@ -1364,6 +1870,11 @@ async function startServer() {
     if(!profile){res.status(404).json({error:'Visitor unavailable.'});return;}
     res.setHeader('Cache-Control','private, no-store');res.json({profile});
   });
+  app.post('/api/admin/reports/reset',requireAdmin,(req,res)=>{
+    if(!z.object({confirm:z.literal('RESET_ALL_REPORTS')}).strict().safeParse(req.body).success){res.status(400).json({error:'Confirm permanently deleting all reports.'});return;}
+    const removed=store.clearReports();
+    res.json({ok:true,removed});
+  });
   app.post('/api/admin/reports/archive',requireAdmin,(req,res)=>{
     const p=z.object({ids:z.array(z.string().min(1).max(80)).min(1).max(100),archive:z.boolean()}).safeParse(req.body);
     if(!p.success){res.status(400).json({error:'Select valid reports.'});return;}
@@ -1424,8 +1935,80 @@ async function startServer() {
     res.json({ report: updated });
   });
 
+  const adText=(max:number)=>z.string().max(max*2).transform(s=>s.replace(/\s+/gu,' ').trim()).pipe(z.string().min(2).max(max)).refine(s=>!/[\u0000-\u001f\u007f-\u009f]/u.test(s),'Invalid text');
+  const adTitle=adText(80),adMessage=adText(300);
+  const adDuration=z.number().int().min(1).max(MAX_AD_DURATION_MINUTES);
+  const adConsent=z.literal(true);
+  const adStart=z.number().int().refine(n=>n>=Date.now()-60000&&n<=Date.now()+366*86400000).optional();
+  const adMedia=z.discriminatedUnion('kind',[
+    z.object({kind:z.literal('image'),assetId:z.string().regex(/^[a-f0-9]{32}\.(jpg|png|webp)$/)}).strict(),
+    z.object({kind:z.literal('video'),assetId:z.string().regex(/^[a-f0-9]{32}\.mp4$/)}).strict(),
+    z.object({kind:z.literal('youtube'),videoId:z.string().regex(YOUTUBE_VIDEO_ID)}).strict(),
+  ]).nullable().optional();
+  const adDestination=z.string().refine(validAdDestination).nullable().optional();
+  const creative={media:adMedia,destination:adDestination};
+  const assetFor=(ad:ReturnType<typeof store.getAdvertisements>[number]|undefined)=>ad?.media&&ad.media.kind!=='youtube'?ad.media.assetId:undefined;
+  const retainedAssets=()=>new Set(store.getAdvertisements().map(assetFor).filter((id):id is string=>!!id));
+  const sendAsset=(id:string,res:Response)=>{
+    const filename=assetPath(id),type=assetType(id);
+    if(!filename||!type||!fs.existsSync(filename)){res.status(404).end();return;}
+    res.setHeader('Content-Type',type);res.setHeader('Cache-Control','private, no-store');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('Content-Security-Policy',"default-src 'none'; sandbox");
+    res.sendFile(filename);
+  };
+  app.get('/api/advertisements/media/:id',(req,res)=>{
+    const id=String(req.params.id);
+    if(!store.activeAdvertisements().some(a=>a.media&&a.media.kind!=='youtube'&&a.media.assetId===id)){res.status(404).end();return;}
+    sendAsset(id,res);
+  });
+  app.get('/api/admin/advertisements/media/:id',requireAdmin,(req,res)=>sendAsset(String(req.params.id),res));
+  app.post('/api/admin/advertisements/media',requireAdmin,express.raw({type:['image/jpeg','image/png','image/webp','video/mp4'],limit:'20mb'}),(req,res)=>{
+    try{const media=saveAsset(req.body,String(req.headers['content-type']||'').split(';')[0],retainedAssets());res.status(201).json({media});}
+    catch(e){res.status(400).json({error:e instanceof Error?e.message:'Media upload failed.'});}
+  });
+  app.post('/api/advertisements/interaction',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req),p=z.object({id:z.string().max(80),kind:z.enum(['click','media'])}).strict().safeParse(req.body);
+    if(!id||!p.success){res.status(400).json({error:'Invalid advertisement interaction.'});return;}
+    if(store.activeAdvertisements().some(a=>a.id===p.data.id)&&withinRate('ad-interaction:'+id+':'+p.data.id+':'+p.data.kind,4,60000))store.recordAdInteraction(p.data.id,id,p.data.kind);
+    res.json({ok:true});
+  });
+  pruneAssets(retainedAssets());
+  setInterval(()=>{try{pruneAssets(retainedAssets());}catch{console.error('Ad media cleanup failed');}},3600000).unref();
+  const adCreate=z.object({title:adTitle,message:adMessage,durationMinutes:adDuration,startsAt:adStart,allAudiencesConfirmed:adConsent,...creative}).strict();
+  const adChange=z.discriminatedUnion('action',[
+    z.object({action:z.literal('edit'),title:adTitle,message:adMessage,allAudiencesConfirmed:adConsent,...creative}).strict(),
+    z.object({action:z.literal('publish'),durationMinutes:adDuration,startsAt:adStart,allAudiencesConfirmed:adConsent}).strict(),
+    z.object({action:z.literal('stop')}).strict(),z.object({action:z.literal('pause')}).strict(),z.object({action:z.literal('resume')}).strict(),
+  ]);
+  const adResponse=(res:Response)=>{res.setHeader('Cache-Control','private, no-store');res.json({advertisements:store.getAdvertisements(),serverNow:Date.now(),deliveryPaused:platformClosed(store.getConfig())});};
+  app.get('/api/admin/advertisements',requireAdmin,(_req,res)=>adResponse(res));
+  app.post('/api/admin/advertisements',requireAdmin,(req,res)=>{
+    const parsed=adCreate.safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'Provide a topic, plain-text message, valid duration and audience suitability confirmation.'});return;}
+    if(!mediaExists(parsed.data.media)){res.status(400).json({error:'Uploaded media is missing or invalid.'});return;}
+    if(!store.createAdvertisement(parsed.data.title,parsed.data.message,parsed.data.durationMinutes,Date.now(),Math.max(Date.now(),parsed.data.startsAt||0),parsed.data)){res.status(409).json({error:'Campaign limit reached. Stop an active campaign or delete an old campaign first.'});return;}
+    broadcastDisplayRefresh();res.status(201);adResponse(res);
+  });
+  app.patch('/api/admin/advertisements/:id',requireAdmin,(req,res)=>{
+    const parsed=adChange.safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'Invalid advertisement change.'});return;}
+    const id=String(req.params.id);
+    if(!store.getAdvertisements().some(a=>a.id===id)){res.status(404).json({error:'Advertisement not found.'});return;}
+    const oldAsset=assetFor(store.getAdvertisements().find(a=>a.id===id));
+    if(parsed.data.action==='edit'&&!mediaExists(parsed.data.media)){res.status(400).json({error:'Uploaded media is missing or invalid.'});return;}
+    if(!store.changeAdvertisement(id,parsed.data)){res.status(409).json({error:'Maximum active advertisements reached.'});return;}
+    deleteUnusedAsset(oldAsset,retainedAssets());broadcastDisplayRefresh();adResponse(res);
+  });
+  app.delete('/api/admin/advertisements/:id',requireAdmin,(req,res)=>{
+    const oldAsset=assetFor(store.getAdvertisements().find(a=>a.id===String(req.params.id)));
+    if(!store.deleteAdvertisement(String(req.params.id))){res.status(404).json({error:'Advertisement not found.'});return;}
+    deleteUnusedAsset(oldAsset,retainedAssets());broadcastDisplayRefresh();adResponse(res);
+  });
+
   app.patch('/api/admin/config', requireAdmin, async (req: Request, res: Response) => {
     const schema = z.object({
+      verificationMode:z.enum(['manual','hybrid','automatic']).optional(),
+      limitedLobbyEnabled:z.boolean().optional(),
+      gameTicTacToe:z.boolean().optional(),gameRockPaperScissors:z.boolean().optional(),gameLudo:z.boolean().optional(),watchTogether:z.boolean().optional(),
       strictness: z.enum(['standard', 'strict', 'maximum']).optional(),
       turnWarningGB: z.number().int().min(1).max(899).optional(),
       turnCutoffGB: z.number().int().min(2).max(900).optional(),
@@ -1436,6 +2019,9 @@ async function startServer() {
       videoCallsEnabled: z.boolean().optional(),
       autoSuspendThreshold: z.number().int().min(1).max(25).optional(),
       maintenanceMode: z.boolean().optional(),
+      matchingPaused:z.boolean().optional(),newEntryDisabled:z.boolean().optional(),textChatDisabled:z.boolean().optional(),publicShutdown:z.boolean().optional(),
+      maintenanceWindow:z.object({startsAt:z.number().int().nonnegative(),endsAt:z.number().int().positive()}).refine(w=>w.endsAt>w.startsAt&&w.endsAt>Date.now()).nullable().optional(),
+      supplementalPolicy:z.string().trim().max(4000).optional(),
       welcomeNotice: z.string().max(500).optional(),
     });
     const parsed = schema.safeParse(req.body);
@@ -1457,11 +2043,16 @@ async function startServer() {
       if(parsed.data.videoCallsEnabled===true&&process.env.VIDEO_SAFETY_READY!=='true'){res.status(409).json({error:'Video safety readiness is off.'});return;}
     }
     store.updateConfig(parsed.data);
+    if(parsed.data.watchTogether!==undefined){notifyWatch(vibeWatch.sweep(watchValid));notifyWatch(getOnlineSet());}
+    if([parsed.data.gameTicTacToe,parsed.data.gameRockPaperScissors,parsed.data.gameLudo].some(v=>v!==undefined)){vibePlay.sweep((_key,_members,kind)=>enabledGames().includes(kind));for(const id of getOnlineSet())sendToVisitor(id,{type:"game:update"});}
     enforceMediaPolicy();
     const updated=store.getConfig();
+    applyPlatformControls();
     publishMediaAvailability();
-    if(updated.maintenanceMode){for(const id of getOnlineSet()){removeFromQueues(id);leaveCurrentRoom(id,'safety');}}
+    broadcastOnlineStats();
+    broadcastDisplayRefresh();
     res.json({ config: updated });
+    void processVerificationQueue();
   });
 
   app.post('/api/admin/rules', requireAdmin, (req: Request, res: Response) => {
@@ -1508,6 +2099,14 @@ async function startServer() {
   // ========== HTTP + WEBSOCKET SERVER ==========
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 65536 });
+  const aliveSockets=new WeakMap<WebSocket,boolean>();
+  const heartbeat=setInterval(()=>{
+    for(const ws of wss.clients){
+      if(ws.readyState!==WebSocket.OPEN)continue;
+      if(aliveSockets.get(ws)===false){ws.terminate();continue;}
+      aliveSockets.set(ws,false);ws.ping();
+    }
+  },30000);heartbeat.unref();wss.once('close',()=>clearInterval(heartbeat));
 
   wss.on('connection', (ws, req) => {
     const url = new URL(req.url || '/ws', `http://${req.headers.host || 'localhost'}`);
@@ -1519,6 +2118,8 @@ async function startServer() {
       return;
     }
 
+    aliveSockets.set(ws,true);ws.on('pong',()=>aliveSockets.set(ws,true));
+    store.ensureVisitorMessageSession(visitorId);
     if (!clients.has(visitorId)) clients.set(visitorId, new Set());
     clients.get(visitorId)!.add(ws);
     const nowIso = new Date().toISOString();
@@ -1532,7 +2133,7 @@ async function startServer() {
     } else {
       presenceMeta.get(visitorId)!.lastActiveAt = nowIso;
     }
-    store.touchVisitor(visitorId);
+    store.touchVisitor(visitorId);store.touchPresence(visitorId,true);
 
     broadcastPresenceToFriends(visitorId);
     broadcastOnlineStats();
@@ -1563,6 +2164,7 @@ async function startServer() {
       if (!withinRate('ws:'+visitorId,120,10000)) {ws.close(1008,'Rate limit');return;}
 
       if (type === 'ping') {
+        store.touchPresence(visitorId);
         const meta = presenceMeta.get(visitorId);
         if (meta) meta.lastActiveAt = new Date().toISOString();
         ws.send(JSON.stringify({ type: 'pong' }));
@@ -1590,12 +2192,13 @@ async function startServer() {
 
       const leaveAction=['room:leave','queue:leave','room_call:end','friend_call:end'].includes(type);
       if (!leaveAction && !modeAllowed('text',visitorId)) {
-        sendToVisitor(visitorId,{type:'error',message:'Admin approval and an unrestricted account are required before chatting.'});
+        sendToVisitor(visitorId,type==='friend_chat:send'?{type:'friend_chat:unavailable',friendshipId:String(msg.friendshipId||''),clientMessageId:msg.clientMessageId||null,reason:'Admin approval and an unrestricted account are required before chatting.'}:{type:'error',message:'Admin approval and an unrestricted account are required before chatting.'});
         return;
       }
 
-      if(store.getConfig().maintenanceMode && !['room:leave','queue:leave','room_call:end','friend_call:end'].includes(type)){sendToVisitor(visitorId,{type:'error',message:'Maintenance is in progress.'});return;}
+      if(platformClosed(store.getConfig()) && !['room:leave','queue:leave','room_call:end','friend_call:end'].includes(type)){sendToVisitor(visitorId,{type:'error',message:'Maintenance is in progress.'});return;}
       if (type === 'queue:join') {
+        if(store.getConfig().matchingPaused){sendToVisitor(visitorId,{type:'error',message:'Matching is temporarily paused.'});return;}
         const mode = (['text', 'voice', 'video'].includes(String(msg.mode)) ? msg.mode : 'text') as ChatMode;
         if(mode!=='text'||!modeAllowed(mode,visitorId)){sendToVisitor(visitorId,{type:'error',message:'Start a text match first. Calls require 40 two-way exchanges and admin approval.'});return;}
         if(!withinRate('queue:'+visitorId,20,60000)){sendToVisitor(visitorId,{type:'error',message:'Please wait before requesting another match.'});return;}
@@ -1604,14 +2207,14 @@ async function startServer() {
           sendToVisitor(visitorId, { type: 'safety:terminated', reason: ban.reason || 'Suspended', autoSuspended: true, bannedUntil: ban.until });
           return;
         }
-        if (store.getConfig().maintenanceMode) {
+        if (platformClosed(store.getConfig())) {
           sendToVisitor(visitorId, { type: 'error', message: 'Matching is briefly paused for maintenance.' });
           return;
         }
         if(!store.hasTextReviewConsent(visitorId)){sendToVisitor(visitorId,{type:'error',message:'Accept the text moderation policy before matching.'});return;}
         leaveCurrentRoom(visitorId, 'next');
         removeFromQueues(visitorId);
-        queues[mode].push(visitorId);
+        queues[mode].push(visitorId);queueJoinedAt.set(visitorId,Date.now());
         sendToVisitor(visitorId, { type: 'queue:waiting', mode, queueSize: queues[mode].length });
         tryMatchInQueue(mode);
         broadcastOnlineStats();
@@ -1626,7 +2229,7 @@ async function startServer() {
       }
 
       if (type === 'room:next') {
-        if (store.isVisitorBanned(visitorId).banned || store.getConfig().maintenanceMode) {
+        if (store.isVisitorBanned(visitorId).banned || platformClosed(store.getConfig()) || store.getConfig().matchingPaused) {
           sendToVisitor(visitorId, { type: 'error', message: 'Matching is currently unavailable.' });
           return;
         }
@@ -1635,7 +2238,7 @@ async function startServer() {
         if(!store.hasTextReviewConsent(visitorId)){sendToVisitor(visitorId,{type:'error',message:'Accept the text moderation policy before matching.'});return;}
         leaveCurrentRoom(visitorId, 'next');
         removeFromQueues(visitorId);
-        queues[mode].push(visitorId);
+        queues[mode].push(visitorId);queueJoinedAt.set(visitorId,Date.now());
         sendToVisitor(visitorId, { type: 'queue:waiting', mode, queueSize: queues[mode].length });
         tryMatchInQueue(mode);
         broadcastOnlineStats();
@@ -1659,6 +2262,36 @@ async function startServer() {
         return;
       }
 
+      if(type==='chat:receipt'||type==='friend_chat:receipt'){
+        if(!withinRate('chat-receipts:'+visitorId,90,10000))return;
+        const parsed=z.object({ids:z.array(z.string().min(1).max(100)).min(1).max(100),stage:z.enum(['delivered','seen'])}).safeParse({ids:msg.ids,stage:msg.stage});
+        if(!parsed.success)return;
+        const {ids,stage}=parsed.data;
+        if(type==='chat:receipt'){
+          const room=rooms.get(userRoom.get(visitorId)||'');
+          if(!room||room.id!==msg.roomId||![room.userA,room.userB].includes(visitorId))return;
+          const other=room.userA===visitorId?room.userB:room.userA;
+          if(store.isBlockedEitherWay(visitorId,other))return;
+          const changed=advanceReceipts(room.messages,visitorId,ids,stage);
+          if(changed.length)for(const id of [visitorId,other])sendToVisitor(id,{type:'chat:receipt',roomId:room.id,ids:changed,stage});
+        }else{
+          const fid=String(msg.friendshipId||''),f=store.getFriendshipById(fid);
+          if(!f||![f.userA,f.userB].includes(visitorId))return;
+          const other=f.userA===visitorId?f.userB:f.userA;
+          if(store.isBlockedEitherWay(visitorId,other))return;
+          const changed=store.advanceFriendReceipts(fid,visitorId,ids,stage);
+          if(changed.length)for(const id of [visitorId,other])sendToVisitor(id,{type:'friend_chat:receipt',friendshipId:fid,ids:changed,stage});
+        }
+        return;
+      }
+      if(type==='friend_chat:typing'){
+        if(!withinRate('friend-typing:'+visitorId,20,10000))return;
+        const fid=String(msg.friendshipId||''),f=store.getFriendshipById(fid);
+        if(!f||![f.userA,f.userB].includes(visitorId))return;
+        const other=f.userA===visitorId?f.userB:f.userA;
+        if(modeAllowed('text',other)&&isVisitorOnline(other)&&!store.isBlockedEitherWay(visitorId,other))sendToVisitor(other,{type:'friend_chat:typing',friendshipId:fid,isTyping:msg.isTyping===true});
+        return;
+      }
       if (type === 'voice:transcript') return;
       if (type === 'chat:send') {
         if(!withinRate('message:'+visitorId,25,10000)){sendToVisitor(visitorId,{type:'error',message:'You are sending messages too quickly.'});return;}
@@ -1716,6 +2349,7 @@ async function startServer() {
             });
             const penalty = store.recordViolation(visitorId, decision.severity === 'none' ? 'medium' : decision.severity, decision.reason);
             if (penalty.autoSuspended) {
+              notifyWatch(vibeWatch.endVisitor(visitorId));
               endCallsFor(visitorId);
               leaveCurrentRoom(visitorId, 'safety');
               sendToVisitor(visitorId, {
@@ -1749,6 +2383,7 @@ async function startServer() {
         if (channel === 'text') {
           const chatMessage: ChatMessage = {
             id: generateId('msg'),
+            receipt:'sent',
             roomId,
             senderId: visitorId,
             senderHandle: visitor.displayHandle,
@@ -1808,14 +2443,15 @@ async function startServer() {
       }
 
       if (type === 'friend_chat:send') {
-        if(!withinRate('message:'+visitorId,25,10000)){sendToVisitor(visitorId,{type:'error',message:'You are sending messages too quickly.'});return;}
         const friendshipId = String(msg.friendshipId || '');
+        const unavailable = (reason:string) => sendToVisitor(visitorId,{type:'friend_chat:unavailable',friendshipId,clientMessageId:msg.clientMessageId||null,reason});
+        if(!withinRate('message:'+visitorId,25,10000)){unavailable('You are sending messages too quickly. Please try again shortly.');return;}
         const text = String(msg.text || '').trim().slice(0, 1200);
         if (!friendshipId || !text) return;
 
         const friendship = store.getFriendshipById(friendshipId);
         if (!friendship || (friendship.userA !== visitorId && friendship.userB !== visitorId)) {
-          sendToVisitor(visitorId, { type: 'error', message: 'Friendship not found.' });
+          unavailable('Friendship not found.');
           return;
         }
         const peerId = friendship.userA === visitorId ? friendship.userB : friendship.userA;
@@ -1826,7 +2462,8 @@ async function startServer() {
           return;
         }
 
-        if(!visitor.verified || !store.getVisitor(peerId)?.verified || !modeAllowed('text',peerId)){sendToVisitor(visitorId,{type:'error',message:'Friend is currently unavailable.'});return;}
+        if(!visitor.verified || !modeAllowed('text',peerId) || store.isBlockedEitherWay(visitorId,peerId)){unavailable('Friend is currently unavailable.');return;}
+        if(!isVisitorOnline(peerId)){unavailable('Your friend is offline. Please try again when they return.');return;}
         if (!friendChatHistory.has(friendshipId)) friendChatHistory.set(friendshipId, new Map());
         const fHist = friendChatHistory.get(friendshipId)!;
         const recent = fHist.get(visitorId) || [];
@@ -1840,7 +2477,8 @@ async function startServer() {
           customRules: store.getCustomRules(),
         });
 
-        if(!store.getFriendshipById(friendshipId) || !visitor.verified || !store.getVisitor(peerId)?.verified || !modeAllowed('text',visitorId) || !modeAllowed('text',peerId))return;
+        if(!store.getFriendshipById(friendshipId) || !modeAllowed('text',visitorId) || !modeAllowed('text',peerId) || store.isBlockedEitherWay(visitorId,peerId)){unavailable('Friend chat is currently unavailable.');return;}
+        if(!isVisitorOnline(peerId)){unavailable('Your friend went offline. Please try again when they return.');return;}
         recent.push(text);
         if (recent.length > 10) recent.shift();
         fHist.set(visitorId, recent);
@@ -1861,6 +2499,7 @@ async function startServer() {
             });
             const penalty = store.recordViolation(visitorId, decision.severity === 'none' ? 'medium' : decision.severity, decision.reason);
             if (penalty.autoSuspended) {
+              notifyWatch(vibeWatch.endVisitor(visitorId));
               endCallsFor(visitorId);removeFromQueues(visitorId);leaveCurrentRoom(visitorId,'safety');
               sendToVisitor(visitorId, {
                 type: 'safety:terminated',
@@ -2027,8 +2666,8 @@ async function startServer() {
       if (set) {
         set.delete(ws);
         if (set.size === 0) {
-          clients.delete(visitorId);
-          presenceMeta.delete(visitorId);
+          clients.delete(visitorId);store.touchPresence(visitorId,true);
+          presenceMeta.delete(visitorId);notifyWatch(vibeWatch.endVisitor(visitorId));
           removeFromQueues(visitorId);
           leaveCurrentRoom(visitorId, 'disconnected');
           for (const [fid, call] of activeFriendCalls.entries()) {

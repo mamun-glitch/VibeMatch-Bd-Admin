@@ -1,0 +1,15 @@
+import assert from 'node:assert/strict';
+import {advanceReceipts,receiptRank,latestReceipt,selectInterestPeer,sharedInterests} from '../shared/experience.ts';
+const peers=[{id:'older',interests:['music']},{id:'match',interests:['gaming','travel']}];
+assert.equal(selectInterestPeer(['gaming'],peers,0).id,'match');
+assert.equal(selectInterestPeer(['study'],peers,7999),undefined);
+assert.equal(selectInterestPeer(['study'],peers,8000).id,'older');
+assert.equal(selectInterestPeer([],peers,0).id,'older');
+assert.deepEqual(sharedInterests(['gaming','travel'],['gaming','music']),['gaming']);
+const messages=[{id:'one',senderId:'a',receipt:'sent'},{id:'two',senderId:'b',receipt:'sent'}];
+assert.deepEqual(advanceReceipts(messages,'b',['one','two','missing'],'delivered'),['one']);
+assert.deepEqual(advanceReceipts(messages,'b',['one','two'],'seen'),['one']);
+assert.deepEqual(advanceReceipts(messages,'b',['one'],'delivered'),[]);
+assert.equal(messages[1].receipt,'sent');
+assert.equal(latestReceipt('delivered','seen'),'seen');assert.equal(receiptRank(undefined),0);
+console.log('PASS: shared interest preference, bounded random fallback, default queue, member receipts and monotonic receipt merge.');

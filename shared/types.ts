@@ -1,3 +1,5 @@
+import type {Avatar,Interest,Receipt} from './experience';
+import type {PublicBadge,ControlData,ManualBadge} from './control';
 export const GENDER_OPTIONS = ['male','female','prefer_not_to_say'] as const;
 export type Gender = typeof GENDER_OPTIONS[number];
 export function genderLabel(gender: Gender | null | undefined): string {
@@ -20,9 +22,15 @@ export interface CountryInfo {
   source: 'edge-header' | 'geoip' | 'timezone-estimate' | 'unknown';
 }
 
+export type VerificationMode = 'manual' | 'hybrid' | 'automatic';
+export type SelfieScreen = 'pending' | 'passed' | 'review_required' | 'unavailable';
+export interface VerificationEngineStatus {adminOnline:boolean; screenEnabled:boolean; assuranceConfigured:boolean; providerConnected?:boolean;}
 export type VerificationStatus = 'not_submitted' | 'pending' | 'approved' | 'rejected' | 'reupload_required';
 
 export interface ManualVerificationRequest {
+  reviewMethod?: 'automatic' | 'manual';
+  selfieScreen?: SelfieScreen;
+  assuranceConfirmed?: boolean;
   declaredGender?: Gender;
   visitorId: string;
   requestId: string;
@@ -41,6 +49,11 @@ export interface LiveTextReviewAudit {
   id:string;roomId:string;userAId:string;userBId:string;reviewedBy:string;reason:string;startedAt:string;endedAt?:string;endReason?:string;
 }
 export interface VisitorPublicProfile {
+  avatar?:Avatar; interests?:Interest[];
+  entryAcceptance?:{gender:Gender;localScreenConsent:boolean;acceptedAt:string};
+  badges?:PublicBadge[];
+  selfieScreen?: SelfieScreen;
+  verificationRequestId?: string;
   visitorId: string;
   displayHandle: string;
   gender: Gender;
@@ -64,7 +77,7 @@ export interface VisitorPublicProfile {
 }
 
 export type NoticePlacement='top'|'popup';
-export interface VisitorNotice {id:string;kind:'name'|'trust'|'reward'|'warning'|'message';placement:NoticePlacement;title:string;text:string;createdAt:string;delta?:number;score?:number;messageId?:string;}
+export interface VisitorNotice {id:string;kind:'name'|'trust'|'reward'|'warning'|'message';placement:NoticePlacement;title:string;text:string;createdAt:string;delta?:number;score?:number;messageId?:string;badgeReward?:{name:ManualBadge;expiresAt:number|null};}
 export interface AdminSupportMessage {
   id: string;
   sender: 'admin' | 'visitor';
@@ -125,6 +138,7 @@ export interface AdminCallApplication extends CallApplication {
 }
 
 export interface ChatMessage {
+  receipt?:Receipt;
   id: string;
   roomId: string;
   senderId: string;
@@ -135,6 +149,8 @@ export interface ChatMessage {
 }
 
 export interface FriendSummary {
+  avatar?:Avatar; interests?:Interest[]; trustScore?:number; lastSeenAt?:string;
+  badges?:PublicBadge[];
   friendshipId: string;
   visitorId: string;
   displayHandle: string;
@@ -148,6 +164,7 @@ export interface FriendSummary {
 }
 
 export interface FriendMessage {
+  receipt?:Receipt;
   id: string;
   friendshipId: string;
   senderId: string;
@@ -196,6 +213,12 @@ export interface TurnBudgetStatus {
   videoSafetyReady?:boolean;
 }
 export interface PlatformConfig {
+  verificationMode: VerificationMode;
+  limitedLobbyEnabled: boolean;
+  gameTicTacToe?:boolean;
+  gameRockPaperScissors?:boolean;
+  gameLudo?:boolean;
+  watchTogether?:boolean;
   turnWarningGB: number;
   turnCutoffGB: number;
   turnBudgetPaused: boolean;
@@ -208,6 +231,12 @@ export interface PlatformConfig {
   videoFrameCheckEnabled: boolean;
   autoSuspendThreshold: number;
   maintenanceMode: boolean;
+  matchingPaused?:boolean;
+  newEntryDisabled?:boolean;
+  textChatDisabled?:boolean;
+  publicShutdown?:boolean;
+  maintenanceWindow?:{startsAt:number;endsAt:number}|null;
+  supplementalPolicy?:string;
   welcomeNotice: string;
   updatedAt: string;
 }
@@ -331,6 +360,7 @@ export interface AdminVisitorRecord {
 }
 
 export interface AdminDashboardData {
+  control?:ControlData;
   generatedAt: string;
   metrics: {
     totalVisitors: number;
@@ -362,6 +392,8 @@ export interface AdminDashboardData {
   hourlyActivity: Array<{ hour: string; matches: number; messages: number; blocked: number }>;
   visitors: AdminVisitorRecord[];
   verificationRequests: ManualVerificationRequest[];
+  verificationEngine?: VerificationEngineStatus;
+  limitedLobby?: import("./limited-lobby").LobbySnapshot;
   appeals: SafetyAppeal[];
   trustReviews: TrustReview[];
   reports: ReportRecord[];

@@ -133,7 +133,7 @@ export function VisitorProfileDialog({visitorId,user,onClose,onMessage,report,on
         <label className="block text-xs font-medium text-[#f4cccc]">Message to {profile.displayHandle}
           <textarea required value={messageDraft} disabled={busy} onChange={e=>setMessageDraft(e.target.value)} maxLength={1200} rows={4} placeholder="Write your own message…" className="mt-1.5 w-full rounded-lg border border-[#814242] bg-[#35191a] p-2.5 text-sm text-white placeholder:text-[#c6a5a5]"/>
         </label>
-        <p className="text-xs text-[#ebc9c9]">Private message only. To add a formal warning or ban, use Moderation action above.</p>
+        <p className="text-xs text-[#ebc9c9]">Visible only in the visitor’s current session. To add a formal warning or ban, use Moderation action above. Restrictions are not cleared when a session ends.</p>
         <button type="submit" disabled={busy||!messageDraft.trim()} className="w-full rounded-lg border border-[#b64e4e] bg-[#751f24] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#93282e] disabled:opacity-40">{busy?'Please wait…':'Send message'}</button>
         {messageNotice&&<p role="status" className="text-xs text-[#ffdfdf]">{messageNotice}</p>}{messageError&&<p role="alert" className="text-xs text-[#ffb5b5]">{messageError}</p>}
       </form>}

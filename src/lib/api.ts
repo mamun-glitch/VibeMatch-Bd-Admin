@@ -1,3 +1,7 @@
+import type {Avatar,Interest} from '../../shared/experience';
+import type {GameAction,GameContext,GameResponse} from '../../shared/vibeplay';
+import type {WatchAction,WatchResponse} from '../../shared/vibewatch';
+import type { AdvertisementAction,AdsAdminResponse,AdsPublicResponse,AdCreative,AdMedia } from '../../shared/advertisement';
 import { retryAfterMs } from './admin-sync';
 import { TEXT_REVIEW_POLICY_VERSION } from '../../shared/types';
 import type {
@@ -19,22 +23,38 @@ import type {
   VisitorPublicProfile,
 } from '../../shared/types';
 
-export class ApiError extends Error {constructor(message:string,public status:number,public code?:string,public retryAfterMs?:number){super(message);this.name="ApiError";}}
+export class ApiError extends Error {
+  constructor(message:string,public status:number,public code?:string,public retryAfterMs?:number,public diagnosticCode?:string){super(message);this.name="ApiError";}
+}
 
-// Shared across admin panels in this tab, including photo downloads. Honor
-// Retry-After without resending mutations or creating an automatic retry storm.
-let adminCooldownUntil=0;
+// A rate limit applies across admin endpoints in this tab. An unavailable
+// endpoint, however, must not prevent the other endpoints from recovering.
+type Cooldown={until:number;status:number;code?:string;diagnosticCode?:string};
+let adminGlobalCooldown:Cooldown|undefined;
+const endpointCooldowns=new Map<string,Cooldown>();
 function checkAdminCooldown(url:string){
   if(!url.startsWith('/api/admin/'))return;
-  const remaining=adminCooldownUntil-Date.now();
-  if(remaining>0)throw new ApiError('Admin sync is temporarily paused. Please wait for automatic recovery.',429,'RATE_LIMITED',remaining);
+  const endpoint=url.split('?')[0];
+  const now=Date.now();
+  if(adminGlobalCooldown&&adminGlobalCooldown.until<=now)adminGlobalCooldown=undefined;
+  const entry=endpointCooldowns.get(endpoint);
+  if(entry&&entry.until<=now)endpointCooldowns.delete(endpoint);
+  const active=adminGlobalCooldown||(entry&&entry.until>now?entry:undefined);
+  if(active)throw new ApiError('Admin request is temporarily paused. Please wait for automatic recovery.',active.status,active.code,active.until-now,active.diagnosticCode);
 }
-function responseError(url:string,resp:Response,data:{error?:string;code?:string;retryAfter?:number}){
+function responseError(url:string,resp:Response,data:{error?:string;code?:string;retryAfter?:number;diagnosticCode?:string}){
   const delay=retryAfterMs(resp.headers.get('Retry-After'),data.retryAfter);
-  if(url.startsWith('/api/admin/')&&(resp.status===429||resp.status===503)){
-    adminCooldownUntil=Math.max(adminCooldownUntil,Date.now()+Math.max(1000,delay??15000));
+  if(url.startsWith('/api/admin/')){
+    const entry={until:Date.now()+Math.max(1000,delay??15000),status:resp.status,code:data.code,diagnosticCode:data.diagnosticCode};
+    if(resp.status===429){
+      if(!adminGlobalCooldown||entry.until>adminGlobalCooldown.until)adminGlobalCooldown=entry;
+    }else if(resp.status===503){
+      const key=url.split('?')[0];
+      if(endpointCooldowns.size>=128){const first=endpointCooldowns.keys().next().value;if(first!==undefined)endpointCooldowns.delete(first);}
+      endpointCooldowns.set(key,entry);
+    }
   }
-  return new ApiError(data.error||`Request failed (${resp.status})`,resp.status,data.code,delay);
+  return new ApiError(data.error||`Request failed (${resp.status})`,resp.status,data.code,delay,data.diagnosticCode);
 }
 async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T> {
   checkAdminCooldown(url);
@@ -48,7 +68,7 @@ async function requestJson<T>(url: string, options: RequestInit = {}): Promise<T
     headers,
     credentials: 'include',
   });
-  const data = (await resp.json().catch(() => ({}))) as T & { error?: string;code?:string;retryAfter?:number };
+  const data = (await resp.json().catch(() => ({}))) as T & { error?: string;code?:string;retryAfter?:number;diagnosticCode?:string };
   if (!resp.ok) {
     throw responseError(url,resp,data);
   }
@@ -73,10 +93,28 @@ export interface PublicStats {
   welcomeNotice: string;
 }
 
+export type PlatformNoticesResponse={announcements:import('../../shared/control').Announcement[];supplementalPolicy:string;closed:boolean;entryPaused:boolean;serverNow:number};
+let bootstrapInFlight:Promise<BootstrapResponse>|null=null;
 export const api = {
+  watchState:(context:GameContext,signal?:AbortSignal)=>requestJson<WatchResponse>('/api/watch?'+new URLSearchParams(context.roomId?{roomId:context.roomId}:{friendshipId:context.friendshipId!}),{signal}),
+  watchAction:(context:GameContext,command:WatchAction)=>requestJson<WatchResponse>('/api/watch',{method:'POST',body:JSON.stringify({context,command}),signal:AbortSignal.timeout(10000)}),
+  gameState:(context:GameContext,signal?:AbortSignal)=>requestJson<GameResponse>('/api/games?'+new URLSearchParams(context.roomId?{roomId:context.roomId}:{friendshipId:context.friendshipId!}),{signal}),
+  gameAction:(context:GameContext,command:GameAction)=>requestJson<GameResponse>('/api/games',{method:'POST',body:JSON.stringify({context,command}),signal:AbortSignal.timeout(10000)}),
+  platformNotices:(signal?:AbortSignal)=>requestJson<PlatformNoticesResponse>('/api/platform/notices',{signal}),
+  controlAction:<T=unknown>(token:string,path:string,method:string,body?:unknown)=>requestJson<T>('/api/admin/'+path,{method,headers:{Authorization:'Bearer '+token},...(body===undefined?{}:{body:JSON.stringify(body)})}),
+  recordAdInteraction:(id:string,kind:'click'|'media')=>requestJson('/api/advertisements/interaction',{method:'POST',body:JSON.stringify({id,kind}),keepalive:true}),
+  uploadAdMedia:(token:string,file:File)=>requestJson<{media:AdMedia}>('/api/admin/advertisements/media',{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':file.type},body:file}),
+  recordAdImpressions:(ids:string[])=>requestJson('/api/advertisements/impression',{method:'POST',body:JSON.stringify({ids})}),
   getPublicStats: () => requestJson<PublicStats>('/api/stats/public'),
+  getAdvertisements:(signal?:AbortSignal)=>requestJson<AdsPublicResponse>('/api/advertisements',{signal}),
+  getAdminAdvertisements:(token:string,signal?:AbortSignal)=>requestJson<AdsAdminResponse>('/api/admin/advertisements',{headers:{Authorization:'Bearer '+token},signal}),
+  createAdvertisement:(token:string,body:({title:string;message:string;durationMinutes:number;startsAt?:number;allAudiencesConfirmed:true}&AdCreative))=>requestJson<AdsAdminResponse>('/api/admin/advertisements',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify(body)}),
+  changeAdvertisement:(token:string,id:string,body:AdvertisementAction)=>requestJson<AdsAdminResponse>('/api/admin/advertisements/'+encodeURIComponent(id),{method:'PATCH',headers:{Authorization:'Bearer '+token},body:JSON.stringify(body)}),
+  deleteAdvertisement:(token:string,id:string)=>requestJson<AdsAdminResponse>('/api/admin/advertisements/'+encodeURIComponent(id),{method:'DELETE',headers:{Authorization:'Bearer '+token}}),
+
 
   bootstrapSession: () => {
+    if(bootstrapInFlight)return bootstrapInFlight;
     const timezone = (() => {
       try {
         return Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -84,18 +122,20 @@ export const api = {
         return undefined;
       }
     })();
-    return requestJson<BootstrapResponse>('/api/session/bootstrap', {
+    bootstrapInFlight=requestJson<BootstrapResponse>('/api/session/bootstrap', {
       method: 'POST',
       body: JSON.stringify({ timezone }),
-    });
+      signal:AbortSignal.timeout(15000),
+    }).finally(()=>{bootstrapInFlight=null;});
+    return bootstrapInFlight;
   },
 
   getWsTicket: () => requestJson<{ wsTicket: string }>('/api/session/ws-ticket', { method: 'POST' }),
 
-  verifySelfie: (gender: Gender, imageDataUrl: string) =>
-    requestJson<{ profile: VisitorPublicProfile }>('/api/verify/selfie', {
+  verifySelfie: (gender: Gender, imageDataUrl: string, localScreenConsentConfirmed=false) =>
+    requestJson<{ profile: VisitorPublicProfile; limitedLobbyAvailable?:boolean }>('/api/verify/selfie', {
       method: 'POST',
-      body: JSON.stringify({ gender, imageDataUrl, consentConfirmed: true, retentionConsentConfirmed: true }),
+      body: JSON.stringify({ gender, imageDataUrl, consentConfirmed: true, retentionConsentConfirmed: true, localScreenConsentConfirmed }),
     }),
 
   reportCallActivity:(context:{roomId?:string;friendshipId?:string})=>requestJson<{ok:boolean}>('/api/calls/activity',{method:'POST',body:JSON.stringify(context)}),
@@ -109,23 +149,29 @@ export const api = {
   clearAdminSupportMessages: (token:string,id:string) => requestJson<{deleted:number}>('/api/admin/support/'+encodeURIComponent(id),{method:'DELETE',headers:{Authorization:'Bearer '+token}}),
   listReports:(token:string,archived:boolean,page:number,search:string)=>requestJson<{reports:ReportRecord[];total:number;page:number;pageSize:number}>('/api/admin/reports?'+new URLSearchParams({archived:String(archived),page:String(page),search}),{headers:{Authorization:'Bearer '+token}}),
   reportProfile:(token:string,id:string)=>requestJson<{profile:ReportVisitorProfile}>('/api/admin/visitors/'+encodeURIComponent(id)+'/profile',{headers:{Authorization:'Bearer '+token}}),
+  resetReports:(token:string)=>requestJson<{ok:boolean;removed:number}>('/api/admin/reports/reset',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({confirm:'RESET_ALL_REPORTS'})}),
   archiveReports:(token:string,ids:string[],archive:boolean)=>requestJson<{ok:boolean}>('/api/admin/reports/archive',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({ids,archive})}),
   notifyReportReporter:(token:string,id:string,text:string,placement:NoticePlacement='popup')=>requestJson<{ok:boolean}>('/api/admin/reports/'+encodeURIComponent(id)+'/notify',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({text,placement})}),
   applyReportAction:(token:string,id:string,action:ReportAction,reason:string)=>requestJson<{report:ReportRecord}>('/api/admin/reports/'+encodeURIComponent(id)+'/action',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({action,reason})}),
-  requestNewSelfie: (token:string,id:string,reason:string,pauseChat=false) => requestJson<{profile:VisitorPublicProfile}>('/api/admin/support/'+encodeURIComponent(id)+'/reupload',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({reason,pauseChat})}),
+  requestNewSelfie: (token:string,id:string,reason:string,pauseChat=false,expectedRequestId?:string) => requestJson<{profile:VisitorPublicProfile}>('/api/admin/support/'+encodeURIComponent(id)+'/reupload',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({reason,pauseChat,expectedRequestId})}),
 
-  setTextReviewConsent:(accepted:boolean)=>requestJson<{profile:VisitorPublicProfile}>('/api/chat/text-review-consent',{method:'POST',body:JSON.stringify({accepted,version:TEXT_REVIEW_POLICY_VERSION})}),
+  setTextReviewConsent:(accepted:boolean,entry?:{gender:Gender;localScreenConsent:boolean;adultConfirmed:true;retentionConfirmed:true})=>requestJson<{profile:VisitorPublicProfile}>('/api/chat/text-review-consent',{method:'POST',body:JSON.stringify({accepted,version:TEXT_REVIEW_POLICY_VERSION,entry})}),
   getLiveReviewAudit:(token:string)=>requestJson<{audits:LiveTextReviewAudit[]}>('/api/admin/live-review-audit',{headers:{Authorization:'Bearer '+token}}),
   getLiveReview:(roomId:string)=>requestJson<{review:LiveReviewStatus|null}>('/api/chat/live-review?'+new URLSearchParams({roomId})),
   respondLiveReview:(roomId:string,reviewId:string,decision:'stop')=>requestJson<{review:LiveReviewStatus|null}>('/api/chat/live-review',{method:'POST',body:JSON.stringify({roomId,reviewId,decision})}),
   getAdminLiveReview:(token:string,roomId:string)=>requestJson<{review:LiveReviewStatus|null;messages:ChatMessage[];owned:boolean}>('/api/admin/live-rooms/'+encodeURIComponent(roomId)+'/review',{headers:{Authorization:'Bearer '+token}}),
   changeAdminLiveReview:(token:string,roomId:string,action:'request'|'stop',reason?:string)=>requestJson<{review:LiveReviewStatus|null}>('/api/admin/live-rooms/'+encodeURIComponent(roomId)+'/review',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({action,reason})}),
   endAdminLiveRoom:(token:string,roomId:string,reason:string)=>requestJson<{ok:boolean}>('/api/admin/live-rooms/'+encodeURIComponent(roomId)+'/end',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({reason})}),
-  getCallAccess: (context:{roomId?:string;friendshipId?:string}) => requestJson<{access:CallApprovalView}>('/api/calls/approval?'+new URLSearchParams(context as Record<string,string>)),
+  getCallAccess: (context:{roomId?:string;friendshipId?:string}) => requestJson<{access:CallApprovalView}>('/api/calls/approval?'+new URLSearchParams(context.roomId?{roomId:context.roomId}:{friendshipId:context.friendshipId!})),
   applyCallApproval: (context:{roomId?:string;friendshipId?:string},mode:CallMode) => requestJson<{access:CallApprovalView}>('/api/calls/approval',{method:'POST',body:JSON.stringify({...context,mode})}),
   getAdminCallApprovals: (token:string) => requestJson<{applications:AdminCallApplication[]}>('/api/admin/call-approvals',{headers:{Authorization:'Bearer '+token}}),
   reviewCallApproval: (token:string,id:string,action:'approve'|'deny'|'revoke') => requestJson<{request:AdminCallApplication}>('/api/admin/call-approvals/'+encodeURIComponent(id),{method:'PATCH',headers:{Authorization:'Bearer '+token},body:JSON.stringify({action})}),
-  getVerificationStatus: () => requestJson<{ profile: VisitorPublicProfile }>('/api/verify/status'),
+  setVerificationPresence:(token:string,tab:string,active:boolean,signal?:AbortSignal)=>requestJson<import('../../shared/types').VerificationEngineStatus>('/api/admin/verification-presence',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({tab,active}),signal}),
+  updateVibeProfile:(value:{avatar:Avatar;interests:Interest[]})=>requestJson<{profile:VisitorPublicProfile}>('/api/profile/vibe',{method:'PATCH',body:JSON.stringify(value)}),
+  getVerificationStatus: () => requestJson<{ profile: VisitorPublicProfile; automaticVerificationAvailable?:boolean; limitedLobbyAvailable?:boolean }>('/api/verify/status'),
+  getLimitedLobby:(signal?:AbortSignal)=>requestJson<import("../../shared/limited-lobby").LobbySnapshot>("/api/lobby",{signal}),
+  sendLobbyPhrase:(phraseId:string,signal?:AbortSignal)=>requestJson<import("../../shared/limited-lobby").LobbySnapshot>("/api/lobby/messages",{method:"POST",body:JSON.stringify({phraseId,acceptedRules:true}),signal}),
+  startAutomaticVerification:()=>requestJson<{url:string}>('/api/verify/assurance/start',{method:'POST',body:JSON.stringify({consent:true})}),
 
   reviewVerification: (idToken: string, visitorId: string, payload: { requestId: string; action: 'approve' | 'reject'; ageAssuranceConfirmed: boolean; reason: string; displayName?: string; gender?: Gender }) =>
     requestJson<{ profile: VisitorPublicProfile }>(`/api/admin/verifications/${encodeURIComponent(visitorId)}`, {
@@ -178,6 +224,9 @@ export const api = {
   getAdminDashboard: (idToken: string, signal?:AbortSignal) =>
     requestJson<AdminDashboardData>('/api/admin/dashboard', {
       signal, headers: { Authorization: `Bearer ${idToken}` },
+    }).then(snap=>{
+      if(!snap||!snap.metrics||typeof snap.generatedAt!=='string'||!Array.isArray(snap.visitors)||!Array.isArray(snap.verificationRequests))throw new ApiError('Invalid admin dashboard response.',502,'ADMIN_RESPONSE_INVALID');
+      return snap;
     }),
 
   refreshTurnUsage: (idToken: string) => requestJson<{turnBudget: TurnBudgetStatus}>('/api/admin/usage/refresh',{method:'POST',headers:{Authorization:'Bearer '+idToken}}),

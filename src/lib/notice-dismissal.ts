@@ -1,7 +1,14 @@
 import type { VisitorNotice } from '../../shared/types';
 
 export const POPUP_LIFETIME_MS=5000;
-export const shouldAutoDismiss=(notice:VisitorNotice)=>notice.placement==='popup'&&notice.kind!=='warning';
+// Rewards are glowing top highlights, but must be transient just like normal
+// popups. Keep safety warnings and deliberately persistent admin banners manual.
+export const shouldAutoDismiss=(notice:VisitorNotice)=>notice.kind!=='warning'&&(notice.kind==='reward'||notice.placement==='popup');
+export function selectVisibleNotices(items:VisitorNotice[]){
+  const top=items.find(n=>n.kind==='warning')||items.find(n=>n.placement==='top');
+  const popup=items.find(n=>n.placement==='popup'&&shouldAutoDismiss(n));
+  return {top,popup};
+}
 export function startPopupTimer(id:string,onDismiss:(id:string)=>void){
   const timer=setTimeout(()=>onDismiss(id),POPUP_LIFETIME_MS);
   return ()=>clearTimeout(timer);

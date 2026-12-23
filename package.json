@@ -4,13 +4,21 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx server.ts",
+    "dev": "node scripts/run-server.mjs dev",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=esm --packages=external --outfile=server.js",
-    "start": "node server.js",
+    "start": "node scripts/run-server.mjs start",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test:verification": "node tests/manual-verification.mjs"
+    "test:verification": "node tests/manual-verification.mjs",
+    "test:auto-verification": "npm run build && node tests/automatic-verifier-bridge.mjs && node tests/automatic-verifier-bridge.mjs offline",
+    "test:limited-lobby": "npm run build && node --import tsx tests/limited-lobby.mjs && node tests/limited-lobby-api.mjs",
+    "test:advertisements": "npm run build && node --import tsx tests/advertisements.mjs && node tests/advertisements-api.mjs",
+    "test:vibeplay": "npm run build && node --import tsx tests/vibeplay.mjs && node tests/vibeplay-ui.mjs && node tests/vibeplay-display-api.mjs",
+    "test:vibe-control": "npm run build && node tests/vibe-control-api.mjs",
+    "setup:admin-password": "node scripts/setup-admin-password.mjs",
+    "test:vibewatch": "npm run build && node --import tsx tests/watch-sync.mjs && node --import tsx tests/vibewatch.mjs && node tests/vibewatch-ui.mjs && node tests/vibeplay-display-api.mjs",
+    "test:ad-autoplay": "node --import tsx tests/ad-autoplay.mjs && node tests/ad-autoplay-ui.mjs"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.3",

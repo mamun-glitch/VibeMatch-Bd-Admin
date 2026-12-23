@@ -1,0 +1,11 @@
+# VibeWatch seek stability update
+
+Stop the server, extract this full archive over the existing project, and restart. Keep .env and data. Hard refresh both browsers and start a new Watch Together session.
+
+The preceding player could seek locally before server acknowledgement and seek again when the returned shared revision arrived. It could also force a later drift correction during/after buffering, potentially prolonging playback stalls. This update commits a shared slider position on release, sends one server command and applies each accepted server revision at most once on each player. The originating player's already-executed native seek or direct play/pause is not repeated upon acknowledgement. Delayed buffering events are suppressed and the observation baseline re-established before detecting new native actions. A user may be able to seek with the native YouTube progress bar, but use the VibeWatch shared slider for reliable synchronization.
+
+The video should be allowed to buffer without periodic forced seek/play commands. Automatic synchronization of new timeline revisions and the polling fallback remain; periodic position correction during buffering has been removed. Manual Resync is available when the player is not buffering. If buffering continues for 15 seconds, the UI offers Reload player. This is not a guarantee against YouTube/network/codec restrictions, separate advertisements or autoplay blocks. A playback prompt may still be required on the second device.
+
+Validation: TypeScript, production build, simulated duplicate revision/echo and prolonged buffering tests, original VibeWatch timeline tests, rendered markup and two-client server integration passed. Live YouTube playback has not been reproduced in a real browser in this environment. Test with a normal embeddable video in two browsers: play, drag the shared timeline forward and backward, release, wait for each player to buffer, pause, seek while paused, and resume. If it still stalls, record whether it is the shared slider or the embedded YouTube progress bar and whether the UI reports Buffering or Syncing timeline.
+
+All other features, including ads, games, and Privacy Settings, are inherited unchanged from the final media update.

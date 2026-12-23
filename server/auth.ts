@@ -2,11 +2,21 @@ import crypto from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
+import { store } from './store.ts';
+import type { AdminRole } from '../shared/control.ts';
+import { AdminAuthLease, type AdminVerification, type VerifiedAdmin } from './admin-auth-lease';
+export type { VerifiedAdmin } from './admin-auth-lease';
 
-const EPHEMERAL_FALLBACK = crypto.randomBytes(32).toString('hex');
+let localSecret:string|undefined;
 
 function getSigningSecret(): string {
-  return process.env.VISITOR_SESSION_SECRET?.trim() || EPHEMERAL_FALLBACK;
+  const configured=process.env.VISITOR_SESSION_SECRET?.trim();if(configured)return configured;
+  if(localSecret)return localSecret;
+  const dir=path.resolve(process.env.DATA_DIR||path.join(process.cwd(),'data'));fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const file=path.join(dir,'visitor-session.key');
+  try{fs.writeFileSync(file,crypto.randomBytes(32).toString('hex'),{flag:'wx',mode:0o600});}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e;}
+  const key=fs.readFileSync(file,'utf8').trim();if(!/^[a-f0-9]{64}$/.test(key))throw new Error('Invalid local visitor signing key');
+  return localSecret=key;
 }
 
 const COOKIE_NAME = 'vm_visitor';
@@ -41,7 +51,7 @@ export function setVisitorCookie(res: Response, visitorId: string): void {
   const maxAge = 60 * 60 * 24 * 365; // 1 year persistent identity without login
   res.setHeader(
     'Set-Cookie',
-    `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAge}; HttpOnly; Secure; SameSite=None; Partitioned`
+    `${COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${process.env.NODE_ENV==='production'||res.req.secure?'; Secure':''}`
   );
 }
 
@@ -54,8 +64,7 @@ export function extractVisitorIdFromRequest(req: Request): string | null {
       if (idx === -1) continue;
       const key = c.slice(0, idx).trim();
       if (key === COOKIE_NAME) {
-        const val = decodeURIComponent(c.slice(idx + 1).trim());
-        return verifyVisitorToken(val);
+        try{const id=verifyVisitorToken(decodeURIComponent(c.slice(idx+1).trim()));if(id)return id;}catch{/* malformed cookie */}
       }
     }
   }
@@ -134,37 +143,41 @@ function getFirebaseApiKey(): string | null {
   return null;
 }
 
-function getAllowedAdminEmails(): Set<string> {
-  const envVal = process.env.ADMIN_ALLOWED_EMAILS || 'almamunsarderjamil@gmail.com';
-  return new Set(
-    envVal
-      .split(',')
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean)
-  );
+// The first legacy configured email is the protected owner. Other configured
+// addresses remain admins for compatibility and can only be edited in .env.
+export function configuredAdminEmails():string[]{
+  const envVal=process.env.ADMIN_ALLOWED_EMAILS || 'almamunsarderjamil@gmail.com';
+  return [...new Set(envVal.split(',').map(s=>s.trim().toLowerCase()).filter(Boolean))];
+}
+export function getAdminRole(email:string):AdminRole|null{
+  const normalized=email.trim().toLowerCase(),configured=configuredAdminEmails();
+  if(configured[0]===normalized)return 'owner';
+  if(configured.includes(normalized)||store.hasManagedAdmin(normalized))return 'admin';
+  return null;
 }
 
-export interface VerifiedAdmin {
-  uid: string;
-  email: string;
+const adminLease=new AdminAuthLease();
+const lastAuthWarning=new Map<string,number>();
+function warnAuthFailure(code:string){
+  const now=Date.now();
+  if(now-(lastAuthWarning.get(code)??0)>30_000){lastAuthWarning.set(code,now);console.warn('[admin-auth]',code);}
 }
-
-type AdminVerification =
-  | {status:'verified';admin:VerifiedAdmin}
-  | {status:'denied'}
-  | {status:'unavailable';retryAfter:number};
 
 export async function verifyAdminRequest(req: Request): Promise<AdminVerification> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return {status:'denied'};
   const idToken = authHeader.slice(7).trim();
-  if (!idToken || idToken.length < 40) return {status:'denied'};
+  if (!idToken || idToken.length < 40 || idToken.length > 16000) return {status:'denied'};
+  // Private contents and all mutations receive a shorter verification lease.
+  const sensitive=!['GET','HEAD'].includes(req.method)||/\/(?:photo|profile|support|review|live-review-audit)(?:\/|$)/.test(req.path);
+  return adminLease.verify(idToken,sensitive,lookupAdminToken,email=>getAdminRole(email)!==null);
+}
 
-  const apiKey = getFirebaseApiKey();
-  if (!apiKey) return {status:'unavailable',retryAfter:30};
-
+async function lookupAdminToken(idToken:string):Promise<AdminVerification>{
+  const apiKey=getFirebaseApiKey();
+  if(!apiKey)return {status:'unavailable',retryAfter:30,diagnosticCode:'FIREBASE_CONFIG_MISSING'};
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
+  const timer = setTimeout(() => controller.abort(), 8000);
   try {
     const resp = await fetch(
       `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
@@ -178,23 +191,25 @@ export async function verifyAdminRequest(req: Request): Promise<AdminVerificatio
     if (!resp.ok) {
       // Provider/network/configuration failures are not proof of an invalid account.
       if(resp.status===401)return {status:'denied'};
-      if(resp.status===400){
-        const detail=await resp.json().catch(()=>({})) as {error?:{message?:string}};
-        if(/^(INVALID_ID_TOKEN|TOKEN_EXPIRED|USER_DISABLED|USER_NOT_FOUND)(?:$|\s|:)/.test(detail.error?.message??''))return {status:'denied'};
-      }
+      const detail=await resp.json().catch(()=>({})) as {error?:{message?:string}};
+      const message=detail.error?.message??'';
+      if(resp.status===400&&/^(INVALID_ID_TOKEN|TOKEN_EXPIRED|USER_DISABLED|USER_NOT_FOUND)(?:$|\s|:)/.test(message))return {status:'denied'};
       const header=resp.headers.get('Retry-After');
       const requested=header===null?NaN:Number(header);
-      return {status:'unavailable',retryAfter:Math.max(15,Math.min(300,Number.isFinite(requested)?requested:30))};
+      const date=header?Date.parse(header):NaN;
+      const delay=Number.isFinite(requested)?requested:Number.isFinite(date)?Math.ceil((date-Date.now())/1000):30;
+      const diagnosticCode=resp.status===429||/TOO_MANY_ATTEMPTS|QUOTA|RESOURCE_EXHAUSTED/i.test(message)?'FIREBASE_LOOKUP_RATE_LIMIT':resp.status>=500?'FIREBASE_LOOKUP_UPSTREAM':resp.status===403?'FIREBASE_LOOKUP_FORBIDDEN':'FIREBASE_LOOKUP_HTTP_'+resp.status;
+      return {status:'unavailable',retryAfter:Math.max(15,Math.ceil(delay)),diagnosticCode};
     }
     const data = (await resp.json()) as {
       users?: Array<{ localId?: string; email?: string; emailVerified?: boolean; disabled?: boolean }>;
     };
     const user = data.users?.[0];
     if (!user?.localId || !user.email || !user.emailVerified || user.disabled) return {status:'denied'};
-    if (!getAllowedAdminEmails().has(user.email.toLowerCase())) return {status:'denied'};
+    if (!getAdminRole(user.email)) return {status:'denied'};
     return {status:'verified',admin:{uid:user.localId,email:user.email}};
-  } catch {
-    return {status:'unavailable',retryAfter:30};
+  } catch (error) {
+    return {status:'unavailable',retryAfter:30,diagnosticCode:controller.signal.aborted?'FIREBASE_LOOKUP_TIMEOUT':error instanceof SyntaxError?'FIREBASE_LOOKUP_INVALID_RESPONSE':'FIREBASE_LOOKUP_NETWORK'};
   } finally { clearTimeout(timer); }
 }
 
@@ -202,8 +217,9 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
   const result = await verifyAdminRequest(req);
   res.setHeader('Cache-Control','private, no-store');
   if (result.status==='unavailable') {
+    warnAuthFailure(result.diagnosticCode);
     res.setHeader('Retry-After',String(result.retryAfter));
-    res.status(503).json({error:'Administrator verification is temporarily unavailable. Please retry shortly.',code:'ADMIN_AUTH_UNAVAILABLE',retryAfter:result.retryAfter});
+    res.status(503).json({error:'Administrator verification is temporarily unavailable. Please retry shortly.',code:'ADMIN_AUTH_UNAVAILABLE',diagnosticCode:result.diagnosticCode,retryAfter:result.retryAfter});
     return;
   }
   if (result.status==='denied') {
@@ -211,5 +227,16 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
     return;
   }
   (req as Request & { adminUser?: VerifiedAdmin }).adminUser = result.admin;
+  next();
+}
+
+
+// Re-evaluate the role server-side after verified identity resolution. Cached
+// identity leases never confer a role after the allow-list has changed.
+export function requireOwner(req:Request,res:Response,next:NextFunction):void{
+  const admin=(req as Request&{adminUser?:VerifiedAdmin}).adminUser;
+  if(!admin||getAdminRole(admin.email)!=='owner'){
+    res.status(403).json({error:'Only the protected owner can manage administrator access.',code:'OWNER_REQUIRED'});return;
+  }
   next();
 }

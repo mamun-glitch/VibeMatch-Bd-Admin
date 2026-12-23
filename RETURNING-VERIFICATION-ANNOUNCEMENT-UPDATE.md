@@ -1,0 +1,13 @@
+# Returning verified visitors and public display recovery
+
+- After a successful session bootstrap, an already admin-approved visitor opens the chat workspace directly (no automatic random match). A first-time visitor still needs admin approval. Pending, rejected, re-upload-required, removed and restricted visitors do not gain new permission. Current text-review policy consent and all matching, trust, age, and moderation gates remain enforced.
+- The signed HTTP-only visitor session cookie is renewed by the server, with a 365-day expiry. Keep the same browser profile, site hostname and existing data directory. Clearing cookies, private browsing, a different browser/device, resetting the database, or changing the visitor signing key can require fresh verification. Local development uses the existing persisted data/visitor-session.key when no signing secret is configured; production requires a stable secret and HTTPS.
+- Announcements normally retain their schedule across server restarts (the default duration is 24 hours). Admin > Vibe Control > Announcements > Reset All Messages clears saved public announcements, including emergency, scheduled and expired ones. Confirmation is required. This is a persistent server operation. Private chats, admin inbox messages, warnings, badges, visitors, moderation audit trails, maintenance settings and advertisements are not reset.
+- The public ad ticker now appears on the homepage as well as below the safety headline in verification and chat/friends. Announcement and campaign changes trigger a live refresh, with a five-second polling fallback. Public feeds honour retry delays and hide stale content after 30 seconds without successful refresh. Campaigns must be active; planned, expired, paused, or stopped campaigns do not show. A public shutdown or maintenance hides campaigns without stopping their expiry timers.
+- Admin advertisement management now explains when no active campaign is showing or delivery is paused for maintenance/shutdown.
+
+## Update an existing Windows installation
+Stop the server with Ctrl+C, extract this archive into the existing project directory (overwrite matching source files), then run npm.cmd run dev. Keep the existing .env and data directory. Hard-refresh the browser with Ctrl+Shift+R. Do not delete existing persistent data or signing keys.
+
+## Verification
+TypeScript, production build, returning-session routing, landing rendering, Vibe Control API, VibePlay/display API, advertisement API, manual-verification API, admin-access API, and server-recovery API regression tests passed in isolated local fixtures. The Vite build reports its existing large-bundle warning. Browser visual and real Windows machine testing are not included.

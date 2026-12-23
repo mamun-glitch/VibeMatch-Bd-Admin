@@ -14,3 +14,12 @@ export function retryAfterMs(header:string|null,bodySeconds?:number,now=Date.now
   if(typeof bodySeconds==='number'&&Number.isFinite(bodySeconds)&&bodySeconds>=0)return Math.ceil(bodySeconds*1000);
   return undefined;
 }
+
+// Only allow short diagnostic codes, never credentials or raw provider errors.
+export function adminSyncDiagnostic(error:unknown):string{
+  const err=(error&&typeof error==='object'?error:{}) as {status?:unknown;code?:unknown;diagnosticCode?:unknown;name?:unknown};
+  const safe=(v:unknown)=>typeof v==='string'&&/^[a-zA-Z0-9_/-]{1,80}$/.test(v)?v:undefined;
+  const code=safe(err.diagnosticCode)||safe(err.code);
+  if(typeof err.status==='number'&&Number.isInteger(err.status)&&err.status>=100&&err.status<=599)return 'HTTP '+err.status+(code?' / '+code:'');
+  return code||(err.name==='AbortError'?'ADMIN_REQUEST_TIMEOUT':err.name==='TypeError'?'BROWSER_NETWORK_ERROR':'ADMIN_CLIENT_ERROR');
+}

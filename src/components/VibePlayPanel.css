@@ -1,0 +1,50 @@
+.vp-wrap{padding:8px 12px;border-bottom:1px solid #284039;color:#e7f7ed}
+.vp-trigger{width:100%;display:flex;align-items:center;gap:9px;padding:10px 12px;border:1px solid #39765d;border-radius:10px;background:linear-gradient(115deg,#143528,#10201a);font-size:13px;font-weight:700;color:#b9ffdc;text-align:left}
+.vp-sub{margin-left:auto;font-weight:400;color:#8db5a0;font-size:11px}
+.vp-panel{margin-top:9px;padding:12px;border:1px solid #305443;border-radius:12px;background:radial-gradient(ellipse at 50% 0%,#183c2e,#0b1612 70%);display:grid;gap:10px}
+.vp-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px}.vp-head span,.vp-muted{font-size:11px;color:#a9c2b4}
+.vp-games{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+.vp-game-tile,.vp-actions button,.vp-small,.vp-dice button{border:1px solid #3f7b5d;background:#123527;color:#dbffe9;border-radius:8px;padding:8px;font-size:11px;font-weight:600;white-space:normal}
+.vp-game-tile{display:grid;gap:6px;justify-items:center;min-height:67px}.vp-game-tile>span{font-size:20px}
+.vp-actions{display:flex;flex-wrap:wrap;gap:7px}.vp-actions button,.vp-dice button{min-height:36px}.vp-small,.vp-dice button{display:inline-flex;align-items:center;gap:6px}
+.vp-wrap button:not(:disabled):hover{filter:brightness(1.25)}.vp-wrap button:disabled{opacity:.55;cursor:not-allowed}
+.vp-select{background:#101c17;border:1px solid #3d6050;border-radius:6px;padding:6px;margin-left:8px;color:#e7f7ed}
+.vp-invitation{padding:10px;background:#123223;border:1px solid #3c7d5d;border-radius:9px;display:grid;gap:10px;font-size:12px}
+.vp-error{font-size:12px;color:#ffc0be}.vp-result{display:flex;flex-wrap:wrap;align-items:center;gap:8px;border:1px solid #e2c07988;background:#463b20;color:#ffe8a3;padding:12px;border-radius:10px;font-weight:700;animation:vp-celebrate .55s ease-out}.vp-result span{font-size:11px;font-weight:400}
+.vp-ttt{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;width:min(100%,225px);margin:auto}.vp-ttt button{aspect-ratio:1;background:#101f1a;border:1px solid #3e7863;border-radius:8px;font-size:clamp(18px,6vw,34px);font-weight:800}.vp-ttt button:disabled{opacity:1}.vp-x{color:#67e8a3}.vp-o{color:#74dded}
+.vp-score{text-align:center;font-weight:800;font-size:20px}.vp-rps button{flex:1;display:grid;gap:5px;justify-items:center;text-transform:capitalize}.vp-rps button span{font-size:24px}.vp-rps .vp-chosen{border-color:#47fda5;box-shadow:0 0 12px #28ba6d44}
+.vp-ludo{width:min(100%,340px);aspect-ratio:1;display:grid;grid-template-columns:repeat(15,minmax(0,1fr));grid-template-rows:repeat(15,minmax(0,1fr));background:#0d1716;padding:3px;gap:1px;border:1px solid #467363;border-radius:7px;margin:auto}
+.vp-ludo-cell{background:#16211f;position:relative;display:flex;justify-content:center;align-items:center;min-width:0;min-height:0}.vp-ludo-green{background:#20563c}.vp-ludo-blue{background:#17515c}.vp-ludo-track{background:#a3b9ad}.vp-ludo-center{background:#365b4b}.vp-safe{font-size:10px;color:#314b3e}.vp-token{width:92%;height:92%;min-width:0;border-radius:50%;font-size:clamp(7px,2vw,11px);font-weight:800;display:grid;place-items:center;color:#062016;outline:1px solid #fff7;box-shadow:0 1px 3px #000a}.vp-token-green{background:#62f1a5}.vp-token-blue{background:#6be9f6}
+@keyframes vp-celebrate{0%{transform:scale(.97);opacity:.6}100%{transform:scale(1);opacity:1}}
+@media(prefers-reduced-motion:reduce){.vp-wrap *{animation:none!important}}
+
+/* Shared screenshot branding: the supplied original signature on its black background. */
+.vp-brand{display:grid;gap:7px;min-width:0}
+.vp-brand-logo{display:block;width:min(100%,246px);height:auto;margin:0 auto;aspect-ratio:1600/533;object-fit:contain;background:#000;border-radius:8px}
+.vp-brand .vp-head{padding:0 2px;color:#d4f6e2}
+.vp-dice{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;background:#12271e;border:1px solid #365d48;border-radius:10px;padding:9px}
+.vp-die-result{display:flex;align-items:center;gap:12px;min-width:0}
+.vp-die-face{flex:none;display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);place-items:center;gap:2px;width:clamp(48px,14vw,58px);aspect-ratio:1;padding:7px;border-radius:12px;border:1px solid #fff;background:linear-gradient(145deg,#fff,#dae8dd);box-shadow:0 3px 0 #94aa99,0 6px 14px #0006;color:#173529;transform-origin:center}
+.vp-die-slot{width:9px;max-width:85%;aspect-ratio:1;border-radius:50%}
+.vp-die-pip{background:#163e2c;box-shadow:inset 0 1px 1px #0005}
+.vp-die-empty{display:flex;justify-content:center;align-items:center}
+.vp-die-question{font-size:25px;font-weight:800;color:#456854}
+.vp-die-caption{display:grid;gap:3px;line-height:1.2}
+.vp-die-caption strong{font-size:clamp(13px,3.6vw,16px);color:#f0fff6;font-weight:800}
+.vp-die-caption span{font-size:11px;color:#a9c2b4}
+.vp-dice .vp-roll-button{min-height:40px;justify-content:center;flex:0 1 auto}
+.vp-ludo-message{text-align:center;margin:0}
+.vp-die-landed{animation:vp-dice-land .5s cubic-bezier(.2,.75,.2,1)}
+.vp-die-pending{animation:vp-dice-wait .55s ease-in-out infinite}
+@keyframes vp-dice-land{0%{transform:rotate(-24deg) scale(.88)}35%{transform:rotate(16deg) translateY(-4px)}70%{transform:rotate(-7deg)}100%{transform:rotate(0)}}
+@keyframes vp-dice-wait{0%,100%{transform:rotate(-5deg)}50%{transform:rotate(5deg) translateY(-2px)}}
+@media(max-width:360px){.vp-dice .vp-roll-button{flex:1 1 100%}.vp-brand-logo{max-width:225px}}
+@media(prefers-reduced-motion:reduce){.vp-die-face{animation:none!important}}
+
+/* Original V52 mark is confined to the board's exact middle 3 × 3 region. */
+.vp-ludo{isolation:isolate}
+.vp-ludo-center-logo{grid-row:7 / 10;grid-column:7 / 10;position:relative;z-index:1;min-width:0;min-height:0;display:grid;place-items:center;overflow:hidden;pointer-events:none;user-select:none;background:#000;border-radius:3px}
+.vp-ludo-center-logo img{width:100%;height:100%;min-width:0;min-height:0;object-fit:contain;transform:scale(1.18);pointer-events:none}
+.vp-ludo-home-finish::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 1.5px #62f1a5;z-index:2;pointer-events:none}
+.vp-ludo-home-finish.vp-ludo-blue::after{box-shadow:inset 0 0 0 1.5px #6be9f6}
+.vp-token{position:relative;z-index:3}

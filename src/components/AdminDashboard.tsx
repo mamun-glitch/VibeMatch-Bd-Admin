@@ -1,3 +1,7 @@
+import {LiveDisplayMonitor} from './LiveDisplayMonitor';
+import {VibeControl,ControlExtras} from './VibeControl';
+import { AdvertisementsWorkspace } from './AdvertisementsWorkspace';
+import { LOBBY_PHRASES } from '../../shared/limited-lobby';
 import { AdminLiveRooms } from './AdminLiveRooms';
 import { GENDER_OPTIONS, genderLabel, type Gender } from '../../shared/types';
 import { onAuthStateChanged, type User } from 'firebase/auth';
@@ -11,6 +15,7 @@ import {
   Loader2,
   LogOut,
   MessageSquare,
+  Megaphone,
   Pause,
   Pencil,
   Phone,
@@ -36,7 +41,7 @@ import type {
   VisitorLiveStatus,
 } from '../../shared/types';
 import { api, ApiError } from '../lib/api';
-import { ADMIN_SYNC_INTERVAL_MS, adminSyncFailure } from '../lib/admin-sync';
+import { ADMIN_SYNC_INTERVAL_MS, adminSyncFailure, adminSyncDiagnostic } from '../lib/admin-sync';
 import { VerificationReview } from './VerificationReview';
 import { AdminCallApprovals } from './AdminCallApprovals';
 import { ReportsWorkspace } from './ReportsWorkspace';
@@ -50,7 +55,7 @@ import {
   signOutAdmin,
 } from '../lib/firebase';
 
-type AdminTab = 'live' | 'calls' | 'inbox' | 'verifications' | 'overview' | 'spectators' | 'visitors' | 'reports' | 'moderation' | 'restrictions' | 'rules' | 'safety' | 'usage';
+type AdminTab = 'live' | 'calls' | 'inbox' | 'verifications' | 'overview' | 'spectators' | 'visitors' | 'reports' | 'moderation' | 'restrictions' | 'rules' | 'safety' | 'usage' | 'advertisements' | 'badges' | 'announcements' | 'audit';
 
 function formatViewLabel(view: string | null | undefined): string {
   switch (view) {
@@ -115,7 +120,7 @@ export function AdminDashboard() {
   const [liveSync, setLiveSync] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [syncIssue,setSyncIssue]=useState<{kind:'temporary'|'denied';message:string;retryAt?:number}|null>(null);
+  const [syncIssue,setSyncIssue]=useState<{kind:'temporary'|'denied';message:string;retryAt?:number;diagnostic?:string}|null>(null);
   const [lastSummary,setLastSummary]=useState<Pick<AdminDashboardData,'generatedAt'|'metrics'>|null>(null);
   const activeSync=useRef<{uid:string;controller:AbortController}|null>(null);
   const nextSyncAt=useRef(0);
@@ -123,9 +128,12 @@ export function AdminDashboard() {
   const retryDelay=useRef(0);
   const accessDenied=useRef(false);
   const photoEpoch=useRef(0);
-  const [tab, setTab] = useState<AdminTab>('overview');
+  const [tab, setActualTab] = useState<AdminTab>('overview');
+  const [controlSection,setControlSection]=useState<string|null>(null);
+  const setTab=(next:AdminTab)=>{setActualTab(next);setControlSection(null);};
+  const sectionActive=(id:string)=>tab===id||(tab==='overview'&&controlSection===id);
   const [inboxVisitor,setInboxVisitor]=useState<string|null>(null);
-  const openInbox=(id:string)=>{setInboxVisitor(id);setTab('inbox');};
+  const openInbox=(id:string)=>{setInboxVisitor(id);if(tab==='overview'){setControlSection('inbox');setTimeout(()=>document.getElementById('control-inline')?.scrollIntoView({block:'start'}),50);}else setTab('inbox');};
   const [search, setSearch] = useState('');
   const [spectatorSearch, setSpectatorSearch] = useState('');
   const [pendingRemoval, setPendingRemoval] = useState<{ visitorId: string; displayHandle: string } | null>(null);
@@ -242,7 +250,7 @@ export function AdminDashboard() {
         accessDenied.current=false;
         retryDelay.current=result.delayMs;
         retryAt.current=Date.now()+result.delayMs;
-        setSyncIssue({kind:'temporary',message:status===429?'Request limit reached. Auto-sync is taking a short break.':'Admin connection temporarily unavailable. Auto-sync will retry.',retryAt:retryAt.current});
+        setSyncIssue({kind:'temporary',message:status===429?'Request limit reached. Auto-sync is taking a short break.':'Admin connection temporarily unavailable. Auto-sync will retry.',retryAt:retryAt.current,diagnostic:adminSyncDiagnostic(err)});
       }
     }finally{
       window.clearTimeout(timeout);
@@ -380,6 +388,7 @@ export function AdminDashboard() {
     try {
       const token = await user.getIdToken();
       const { config } = await api.updateConfig(token, patch);
+      setData(old=>old?{...old,config}:old);
       setNotice('Safety policy saved.');
       void fetchDashboard(user);
     } catch (err) {
@@ -475,7 +484,7 @@ export function AdminDashboard() {
   }
 
   const navItems: Array<{ id: AdminTab; label: string; icon: typeof BarChart3; count?: number }> = [
-    { id: 'overview', label: 'Overview', icon: BarChart3 },
+    { id: 'overview', label: 'Vibe Control', icon: BarChart3 },
     { id: 'spectators', label: 'Spectators', icon: Eye, count: data?.spectators.length },
     { id: 'visitors', label: 'Visitors', icon: Users, count: data?.visitors.length },
     { id: 'verifications', label: 'Verification', icon: Camera, count: data?.verificationRequests.filter(r => r.status === 'pending').length },
@@ -488,6 +497,10 @@ export function AdminDashboard() {
     { id: 'safety', label: 'Trust & Appeals', icon: Shield, count: data?.appeals.filter(a=>a.status==='open').length },
     { id: 'usage', label: 'Usage & Cost', icon: Database },
     { id: 'rules', label: 'Rules & Policy', icon: SlidersHorizontal },
+    { id: 'advertisements', label: 'Advertisement', icon: Megaphone },
+    { id: 'badges', label: 'Badges', icon: Shield },
+    { id: 'announcements', label: 'Announcements', icon: Megaphone },
+    { id: 'audit', label: 'Admin Logs', icon: Activity },
   ];
 
   const filteredVisitors = (data?.visitors || []).filter(
@@ -514,12 +527,12 @@ export function AdminDashboard() {
   const adminSpectatorsCount = (data?.spectators || []).filter((s) => s.status === 'admin').length;
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:py-8">
+    <div className="vibe-control-theme mx-auto max-w-[1500px] px-4 py-6 sm:px-6 lg:py-8">
       <div className="mb-6 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--color-line)] pb-5">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[var(--color-ink)]">
-            VibeMatch BD Administration
-          </h1>
+          <div className="flex items-center gap-3"><img className="h-11 w-11 rounded-lg object-contain" src="/assets/vibe-control-logo.png" alt="VibeMatch BD logo"/><h1 className="font-display text-2xl font-bold tracking-tight text-[var(--color-ink)]">
+            Vibe Control Panel
+          </h1></div>
           <p className="mt-1 text-xs text-[var(--color-ink-muted)] tabular-nums">
             Signed in as {user.email} · {syncIssue?.kind==='temporary'?'Sync temporarily paused':data?'Live server data':syncIssue?.kind==='denied'?'Access not verified':'Connecting'}{lastSummary ? ` · Last updated ${formatClock(lastSummary.generatedAt)}` : ''}
           </p>
@@ -568,6 +581,7 @@ export function AdminDashboard() {
 
       {syncIssue?.kind==='temporary'&&<div role="status" className="mb-4 rounded-lg border border-[var(--color-warn)]/35 bg-[var(--color-warn-soft)] px-4 py-3 text-sm text-[var(--color-warn)]">
         {syncIssue.message} {liveSync?`Next attempt after ${formatClock(new Date(syncIssue.retryAt!).toISOString())}.`:'Auto-sync is paused. Refresh after the waiting period.'} Private records and photos are hidden until access is checked again.
+        {syncIssue.diagnostic&&<div className="mt-1 text-xs font-mono">Diagnostic: {syncIssue.diagnostic}</div>}
       </div>}
       {error && (
         <div className="mb-4 rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] px-4 py-3 text-sm text-[var(--color-danger)]">
@@ -625,184 +639,11 @@ export function AdminDashboard() {
           </aside>
 
           <main className="min-w-0 lg:col-span-10">
-            {tab === 'overview' && (
-              <div className="space-y-6">
-                <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-line)] md:grid-cols-4">
-                  {[
-                    { label: 'Spectators (Browsing)', val: data.metrics.spectatorCount },
-                    { label: 'Online Right Now', val: data.metrics.onlineVisitors },
-                    { label: 'In Queue', val: data.metrics.queuedTotal },
-                    { label: 'In Active Chat', val: data.metrics.inChatCount },
-                    { label: 'Active Rooms', val: data.metrics.activeRooms },
-                    { label: 'Total Visitors', val: data.metrics.totalVisitors },
-                    { label: '18+ Verified', val: data.metrics.verifiedVisitors },
-                    { label: 'Mutual Friendships', val: data.metrics.totalFriendships },
-                    { label: 'Messages Delivered', val: data.metrics.messagesSent },
-                    { label: 'Violations Blocked', val: data.metrics.messagesBlocked },
-                    { label: 'Open Reports', val: data.metrics.openReports },
-                    { label: 'Voice / Video Calls', val: data.metrics.voiceCalls + data.metrics.videoCalls },
-                  ].map((kpi) => (
-                    <div key={kpi.label} className="bg-[var(--color-surface)] p-5">
-                      <p className="text-xs text-[var(--color-ink-muted)]">{kpi.label}</p>
-                      <p className="mt-1.5 font-mono text-2xl font-semibold text-[var(--color-ink)] tabular-nums">
-                        {kpi.val}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-
-                <div className="grid gap-6 lg:grid-cols-12">
-                  <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-5 lg:col-span-7">
-                    <h2 className="font-display text-base font-semibold text-[var(--color-ink)]">
-                      Hourly Platform Activity
-                    </h2>
-                    <div className="mt-4 h-64">
-                      {data.hourlyActivity.length === 0 ? (
-                        <div className="flex h-full items-center justify-center text-sm text-[var(--color-ink-muted)]">
-                          Activity chart will populate as visitors match and chat.
-                        </div>
-                      ) : (
-                        <ResponsiveContainer width="100%" height="100%">
-                          <BarChart data={data.hourlyActivity}>
-                            <CartesianGrid strokeDasharray="3 3" stroke="#202a25" />
-                            <XAxis dataKey="hour" tick={{ fontSize: 11, fill: '#84948c' }} stroke="#2d3a33" />
-                            <YAxis tick={{ fontSize: 11, fill: '#84948c' }} stroke="#2d3a33" />
-                            <Tooltip
-                              contentStyle={{
-                                backgroundColor: '#111714',
-                                borderColor: '#2d3a33',
-                                color: '#f3f6f4',
-                                borderRadius: '8px',
-                                fontSize: '12px',
-                              }}
-                              itemStyle={{ color: '#f3f6f4' }}
-                            />
-                            <Bar dataKey="messages" name="Messages" fill="#138a5e" radius={[4, 4, 0, 0]} />
-                            <Bar dataKey="blocked" name="Blocked" fill="#f05a52" radius={[4, 4, 0, 0]} />
-                            <Bar dataKey="matches" name="Matches" fill="#7b8f86" radius={[4, 4, 0, 0]} />
-                          </BarChart>
-                        </ResponsiveContainer>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-5 lg:col-span-5">
-                    <h2 className="font-display text-base font-semibold text-[var(--color-ink)]">
-                      Visitor Country Breakdown
-                    </h2>
-                    <div className="mt-4 divide-y divide-[var(--color-line)]">
-                      {data.countryBreakdown.length === 0 ? (
-                        <p className="py-6 text-sm text-[var(--color-ink-muted)]">No visitors recorded yet.</p>
-                      ) : (
-                        data.countryBreakdown.slice(0, 8).map((c) => (
-                          <div key={c.code} className="flex items-center justify-between py-2.5 text-sm">
-                            <span className="text-[var(--color-ink)]">
-                              {c.flag} {c.name}
-                            </span>
-                            <span className="font-mono font-medium text-[var(--color-ink-secondary)] tabular-nums">
-                              {c.count}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                    <p className="mt-4 border-t border-[var(--color-line)] pt-3 text-xs text-[var(--color-ink-muted)] tabular-nums">
-                      Queues — Text: {data.metrics.queueText} · Voice: {data.metrics.queueVoice} · Video: {data.metrics.queueVideo}
-                    </p>
-                  </div>
-                </div>
-                <div className="grid gap-6 lg:grid-cols-2">
-                  <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-5">
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
-                        <h2 className="font-display text-base font-semibold text-[var(--color-ink)]">
-                          Live Spectators
-                        </h2>
-                        <p className="mt-0.5 text-xs text-[var(--color-ink-muted)] tabular-nums">
-                          {data.metrics.spectatorCount} browsing · {queuedSpectatorsCount} queued · {adminSpectatorsCount} admin
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setTab('spectators')}
-                        className="text-xs font-medium text-[var(--color-brand)] hover:underline whitespace-nowrap shrink-0"
-                      >
-                        View all
-                      </button>
-                    </div>
-                    <div className="mt-4 divide-y divide-[var(--color-line)]">
-                      {data.spectators.length === 0 ? (
-                        <p className="py-6 text-sm text-[var(--color-ink-muted)]">
-                          No spectators online right now. Live visitors appear here automatically as they open the site.
-                        </p>
-                      ) : (
-                        data.spectators.slice(0, 8).map((s) => (
-                          <div key={s.visitorId} className="flex items-center justify-between gap-3 py-2.5 text-xs">
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-[var(--color-ink)]">{s.displayHandle}</p>
-                              <p className="mt-0.5 truncate text-[var(--color-ink-muted)]">
-                                {s.country.flag} {s.country.name}{s.country.source==='timezone-estimate'?' (estimated)':''} · {formatViewLabel(s.currentView)} · {s.deviceType}
-                              </p>
-                            </div>
-                            <span
-                              className={`shrink-0 font-medium whitespace-nowrap ${
-                                s.status === 'queued'
-                                  ? 'text-[var(--color-warn)]'
-                                  : s.status === 'admin'
-                                    ? 'text-[var(--color-ink-secondary)]'
-                                    : s.verified
-                                      ? 'text-[var(--color-brand)]'
-                                      : 'text-[var(--color-ink-muted)]'
-                              }`}
-                            >
-                              {s.status === 'spectator'
-                                ? s.verified
-                                  ? 'Verified'
-                                  : 'Unverified'
-                                : formatSpectatorStatusLabel(s.status)}
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-5">
-                    <h2 className="font-display text-base font-semibold text-[var(--color-ink)]">
-                      Live Active Conversations
-                    </h2>
-                    <p className="mt-0.5 text-xs text-[var(--color-ink-muted)] tabular-nums">
-                      {data.activeRoomsList.length} active {data.activeRoomsList.length === 1 ? 'room' : 'rooms'} · Metadata only (private content hidden)
-                    </p>
-                    <div className="mt-4 divide-y divide-[var(--color-line)]">
-                      {data.activeRoomsList.length === 0 ? (
-                        <p className="py-6 text-sm text-[var(--color-ink-muted)]">
-                          No active conversations right now.
-                        </p>
-                      ) : (
-                        data.activeRoomsList.map((room) => (
-                          <div key={room.roomId} className="flex items-center justify-between gap-3 py-2.5 text-xs">
-                            <div className="min-w-0">
-                              <p className="truncate font-medium text-[var(--color-ink)]">
-                                {room.userACountry.flag} {room.userAHandle} &harr; {room.userBCountry.flag} {room.userBHandle}
-                              </p>
-                              <p className="mt-0.5 capitalize text-[var(--color-ink-muted)] tabular-nums">
-                                {room.mode} · Started {formatClock(room.startedAt)}
-                              </p>
-                            </div>
-                            <span className="shrink-0 font-mono text-[var(--color-ink-secondary)] tabular-nums whitespace-nowrap">
-                              {room.messageCount} msgs
-                            </span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {tab === 'spectators' && (
+            {tab==='overview'&&<><VibeControl data={data} user={user} selected={controlSection} onConfig={handleUpdateConfig} refresh={()=>void fetchDashboard(user)} onSelect={id=>{setControlSection(id);setTimeout(()=>document.getElementById('control-inline')?.scrollIntoView({behavior:'smooth',block:'start'}),50);}}/>{controlSection&&<div id="control-inline" className="mt-5 mb-3 flex items-center justify-between border-b border-[var(--color-line)] pb-3"><h2 className="font-semibold capitalize">{controlSection.replaceAll('_',' ')}</h2><button className="rounded-lg border border-[var(--color-line)] px-3 py-2 text-xs" onClick={()=>setControlSection(null)}>Close workspace</button></div>}{controlSection&&['badges','announcements','audit'].includes(controlSection)&&<ControlExtras key={controlSection} section={controlSection} data={data} user={user} refresh={()=>void fetchDashboard(user)} onConfig={handleUpdateConfig}/>}</>}
+            {sectionActive('display_monitor')&&<LiveDisplayMonitor user={user} visitors={data.visitors}/>}
+            {sectionActive('games')&&<section className="vc-panel space-y-4"><h3 className="font-semibold">VibePlay & VibeWatch management</h3><p className="text-xs text-slate-400">Game controls are enforced by the server. Disabling a feature ends its pending and active sessions.</p>{([['Tic Tac Toe','gameTicTacToe'],['Rock Paper Scissors','gameRockPaperScissors'],['Ludo (Classic & Quick)','gameLudo'],['VibeWatch · YouTube Watch Together','watchTogether']] as const).map(([label,key])=><label key={key} className="flex justify-between items-center gap-3 rounded-lg border border-slate-700 p-3 text-sm"><span>{label}</span><input type="checkbox" className="h-5 w-5 accent-emerald-400" checked={data.config[key]!==false} onChange={e=>void handleUpdateConfig({[key]:e.target.checked})}/></label>)}<p className="text-xs text-slate-400">Games and VibeWatch require two eligible, verified visitors and mutual invitation consent. No game rewards, betting or money.</p></section>}
+            {['badges','announcements','audit'].includes(tab)&&<ControlExtras key={tab} section={tab} data={data} user={user} refresh={()=>void fetchDashboard(user)} onConfig={handleUpdateConfig}/>}
+            {sectionActive('spectators') && (
               <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)]">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-line)] p-4">
                   <div>
@@ -926,14 +767,31 @@ export function AdminDashboard() {
               </div>
             )}
 
-            {tab === 'live'&&<AdminLiveRooms rooms={data.activeRoomsList} user={user} onProfile={setProfileVisitor} onMessage={openInbox} onChanged={()=>void fetchDashboard(user)}/>}
-            {tab === 'calls' && <AdminCallApprovals user={user} onChanged={()=>void fetchDashboard(user)}/>}
-            {tab === 'inbox' && <AdminInbox key={inboxVisitor||'inbox'} user={user} initialVisitorId={inboxVisitor} onChanged={()=>void fetchDashboard(user)} />}
-            {tab === 'usage' && <UsageControl data={data} user={user} refresh={()=>void fetchDashboard(user)} />}
-            {tab === 'safety' && <SafetyReview data={data} user={user} refresh={()=>void fetchDashboard(user)} />}
-            {tab === 'verifications' && <><button className="mb-3 rounded border border-[var(--color-line)] px-3 py-2 text-xs" onClick={async()=>{if(!('Notification' in window)){setNotice('This browser does not support desktop alerts.');return;}const permission=await Notification.requestPermission();setNotice(permission==='granted'?'Desktop alerts enabled while this dashboard stays open.':'Desktop alerts not enabled.');}}>Enable new selfie alerts</button><VerificationReview requests={data.verificationRequests} user={user} onReviewed={() => void fetchDashboard(user)} onMessage={openInbox} /></>}
+            {sectionActive('live') &&<AdminLiveRooms rooms={data.activeRoomsList} user={user} onProfile={setProfileVisitor} onMessage={openInbox} onChanged={()=>void fetchDashboard(user)}/>}
+            {sectionActive('calls') && <AdminCallApprovals user={user} onChanged={()=>void fetchDashboard(user)}/>}
+            {sectionActive('inbox') && <AdminInbox key={inboxVisitor||'inbox'} user={user} initialVisitorId={inboxVisitor} onChanged={()=>void fetchDashboard(user)} />}
+            {sectionActive('usage') && <UsageControl data={data} user={user} refresh={()=>void fetchDashboard(user)} />}
+            {sectionActive('safety') && <SafetyReview data={data} user={user} refresh={()=>void fetchDashboard(user)} />}
+            {sectionActive('verifications') && <><button className="mb-3 mr-2 rounded-lg border border-cyan-400/40 px-3 py-2 text-xs" onClick={async()=>{if(!confirm('Approve only independently assured eligible requests?'))return;try{const r=await api.controlAction<{approved:number}>(await user.getIdToken(),'verifications/eligible','POST');setNotice(r.approved+' eligible requests approved.');void fetchDashboard(user);}catch(e){setError(e instanceof Error?e.message:'Approval failed.');}}}>Accept all eligible</button><button className="mb-3 rounded border border-[var(--color-line)] px-3 py-2 text-xs" onClick={async()=>{if(!('Notification' in window)){setNotice('This browser does not support desktop alerts.');return;}const permission=await Notification.requestPermission();setNotice(permission==='granted'?'Desktop alerts enabled while this dashboard stays open.':'Desktop alerts not enabled.');}}>Enable new selfie alerts</button><section className="mb-5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-4 space-y-3">
+              <h2 className="font-display text-lg font-bold">Hybrid verification</h2>
+              <label className="block text-sm font-medium">Verification mode
+                <select value={data.config.verificationMode==='manual'?'manual':'hybrid'} onChange={e=>void handleUpdateConfig({verificationMode:e.target.value as import('../../shared/types').VerificationMode})} className="mt-2 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3">
+                  <option value="hybrid">Hybrid: AI 24/7 + manual inspection</option>
+                  <option value="manual">Manual only</option>
+                </select>
+              </label>
+              <p className="text-xs font-medium text-[var(--color-brand)]">{data.config.verificationMode==='manual'?'Automatic decisions paused. Administrator approval required.':'AI runs continuously, even while you are online or inspecting a request.'}</p>
+              <p className="text-xs">Local selfie screening: {data.verificationEngine?.screenEnabled?'Enabled (see request outcomes)':'Not enabled'}. Independent age/liveness assurance: {data.verificationEngine?.providerConnected?'Verifier handoff configured (verify model readiness before launch)':data.verificationEngine?.assuranceConfigured?'Signing key configured; provider must be connected':'Not configured. Automatic final approval is locked.'}</p>
+              <p className="text-xs text-[var(--color-ink-secondary)]">AI screens image quality and face count. It does not determine age, identity or gender. You can inspect pending and approved selfies, or request a fresh selfie and pause access. Opening an inspection does not suspend AI or delay eligible users. Media-call approval rules are unchanged.</p>
+            </section>
+            <section className="mb-5 space-y-3 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-4">
+              <label className="flex items-center justify-between gap-3 text-sm font-semibold"><span>Limited Access community lobby</span><input type="checkbox" checked={!!data.config.limitedLobbyEnabled} onChange={e=>void handleUpdateConfig({limitedLobbyEnabled:e.target.checked})} className="h-5 w-5 accent-[var(--color-brand)]"/></label>
+              <p className="text-xs text-[var(--color-ink-secondary)]">Guests with a submitted, pending selfie request can only send predefined public messages. Disabling the lobby clears recent messages. Private features remain locked.</p>
+              <p className="text-xs font-medium">Recent public messages: {data.limitedLobby?.messages.length||0}</p>
+              {!!data.limitedLobby?.messages.length&&<div className="max-h-32 space-y-1 overflow-y-auto rounded-lg bg-[var(--color-canvas)] p-2 text-xs">{data.limitedLobby.messages.slice(-12).map(m=><p key={m.id}>Guest: {LOBBY_PHRASES.find(p=>p.id===m.phraseId)?.text}</p>)}</div>}
+            </section><VerificationReview requests={data.verificationRequests} user={user} onReviewed={() => void fetchDashboard(user)} onMessage={openInbox} /></>}
 
-            {tab === 'visitors' && (
+            {sectionActive('visitors') && (
               <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)]">
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-line)] p-4">
                   <div>
@@ -1103,14 +961,14 @@ export function AdminDashboard() {
               </div>
             )}
 
-            {tab === 'reports' && (
+            {sectionActive('reports') && (
               <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-3"><div className="rounded-lg border border-[var(--color-line)] p-4"><p className="text-xs text-[var(--color-ink-muted)]">Satisfied chats / calls</p><p className="text-xl font-semibold text-[var(--color-brand)]">{data.metrics.feedbackYes}</p></div><div className="rounded-lg border border-[var(--color-line)] p-4"><p className="text-xs text-[var(--color-ink-muted)]">Unsatisfied chats / calls</p><p className="text-xl font-semibold text-[var(--color-warn)]">{data.metrics.feedbackNo}</p></div></div>
                 <ReportsWorkspace user={user} refreshKey={data.generatedAt} onChanged={()=>void fetchDashboard(user)} onMessage={openInbox}/>
               </div>
             )}
 
-            {tab === 'moderation' && (
+            {sectionActive('moderation') && (
               <div className="overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)]">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -1149,7 +1007,7 @@ export function AdminDashboard() {
               </div>
             )}
 
-            {tab === 'restrictions' && (
+            {sectionActive('restrictions') && (
               <div className="overflow-hidden rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)]">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
@@ -1186,8 +1044,10 @@ export function AdminDashboard() {
               </div>
             )}
 
-            {tab === 'rules' && (
-              <div className="space-y-6">
+            {sectionActive('advertisements') && <AdvertisementsWorkspace key={user.uid} user={user}/> }
+
+            {sectionActive('rules') && (
+              <div className="space-y-6"><ControlExtras section="rules" data={data} user={user} refresh={()=>void fetchDashboard(user)} onConfig={handleUpdateConfig}/>
                 <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-5">
                   <h2 className="font-display text-base font-semibold text-[var(--color-ink)]">
                     Platform Safety Controls

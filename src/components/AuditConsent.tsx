@@ -22,14 +22,14 @@ export function AuditConsent({onAccepted,onDecline}:{onAccepted:(p:VisitorPublic
       <li>A visible notice will appear during a review. It lasts up to 10 minutes and you can stop it at any time.</li>
       <li>Administrators record a reason and audit history. Earlier messages are not included in live review.</li>
       <li>If further verification is required, an administrator may request a fresh camera selfie. Camera activation needs your permission. Private audio and video calls are not monitored or recorded.</li>
-      <li>You can withdraw your consent in Live Chat. You must agree to this policy to use stranger matching.</li>
+      <li>You can withdraw your consent in Privacy Settings. You must agree to this policy to use stranger matching.</li>
     </ul>
     <label className="flex items-start gap-3 rounded-lg border border-[var(--color-line)] p-4 text-sm"><input type="checkbox" checked={checked} disabled={busy} onChange={e=>setChecked(e.target.checked)} className="mt-1 h-4 w-4 accent-[var(--color-brand)]"/><span>I have read and agree to the VibeMatch Safety Audit policy.</span></label>
     {error&&<p role="alert" className="text-sm text-[var(--color-danger)]">{error}</p>}
     <div className="flex flex-wrap gap-3"><button type="button" disabled={!checked||busy} onClick={()=>void accept()} className="flex-1 rounded-lg bg-[var(--color-brand)] px-4 py-3 text-sm font-semibold text-white disabled:opacity-50">{busy?'Saving…':'Agree & continue'}</button><button type="button" disabled={busy} onClick={onDecline} className="rounded-lg border border-[var(--color-line)] px-4 py-3 text-sm">Decline & go home</button></div>
   </section>;
 }
-export function AuditPolicyStatus({onWithdraw}:{onWithdraw:(p:VisitorPublicProfile)=>void}){
+export function AuditPolicyStatus({onWithdraw,onClose}:{onWithdraw:(p:VisitorPublicProfile)=>void;onClose:()=>void}){
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   async function withdraw(){
@@ -39,5 +39,5 @@ export function AuditPolicyStatus({onWithdraw}:{onWithdraw:(p:VisitorPublicProfi
     catch(e){setError(e instanceof Error?e.message:'Unable to withdraw consent.');}
     finally{setBusy(false);}
   }
-  return <section className="mx-auto my-3 flex max-w-6xl flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-4 py-2 text-xs text-[var(--color-ink-secondary)]"><span>VibeMatch Safety Audit consent accepted · Stranger text review only</span><button disabled={busy} onClick={()=>void withdraw()} className="underline disabled:opacity-50">Withdraw consent</button>{error&&<p role="alert" className="w-full text-[var(--color-danger)]">{error}</p>}</section>;
+  return <dialog open className="fixed inset-x-3 top-[80px] z-[100] mx-auto w-auto max-w-md rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-5 text-[var(--color-ink)] shadow-2xl" aria-label="Privacy Settings"><h2 className="text-lg font-semibold">Privacy Settings</h2><p className="my-3 text-sm">Safety Audit consent is active. Stranger text review only. Notification delivery and visibility may be reported; no screen capture.</p><div className="flex flex-wrap gap-3"><button disabled={busy} onClick={()=>void withdraw()} className="rounded-lg border border-red-500/50 px-3 py-2 text-sm text-red-200 disabled:opacity-50">Withdraw consent</button><button type="button" disabled={busy} onClick={onClose} className="rounded-lg border px-3 py-2 text-sm">Close</button></div>{error&&<p role="alert" className="mt-2 text-red-200">{error}</p>}</dialog>;
 }

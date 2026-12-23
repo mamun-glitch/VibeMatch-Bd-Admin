@@ -8,3 +8,9 @@ data
 .aistudio
 .git
 *.zip
+
+*.db
+*.sqlite
+*.sqlite3
+*.pem
+*.key

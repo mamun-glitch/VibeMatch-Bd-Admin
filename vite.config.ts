@@ -2,6 +2,8 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
+import {fileURLToPath} from 'node:url';
+const projectDir=path.dirname(fileURLToPath(import.meta.url));
 import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
@@ -19,8 +21,8 @@ export default defineConfig(() => {
           if (error) {
             return;
           }
-          const distDir = path.resolve(__dirname, 'dist');
-          const srcAssets = path.resolve(__dirname, 'src/assets');
+          const distDir = path.resolve(projectDir, 'dist');
+          const srcAssets = path.resolve(projectDir, 'src/assets');
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
@@ -36,7 +38,7 @@ export default defineConfig(() => {
     resolve: {
       dedupe: ['react', 'react-dom'],
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(projectDir, '.'),
       },
     },
     server: {
@@ -46,7 +48,7 @@ export default defineConfig(() => {
         deny: [
           '.env', '.env.*', '*.{crt,pem,key}', '**/.git/**',
           '**/data/**', '**/verification-photos/**', '**/verification-photo.key',
-          '**/vibematch.sqlite*', '**/vibematch-store.json',
+          '**/vibematch.sqlite*', '**/vibematch-store.json', '**/admin-access-password.key*',
           path.resolve(process.env.DATA_DIR || path.join(process.cwd(), 'data')).replace(/\\/g, '/') + '/**',
         ],
       },

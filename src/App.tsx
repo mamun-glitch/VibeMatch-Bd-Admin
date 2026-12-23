@@ -1,3 +1,10 @@
+import {ExperienceProvider,useExperience,playVibeSound} from './lib/experience';
+import {VibePreferences} from './components/VibePreferences';
+import {latestReceipt,receiptRank,type Avatar,type Interest,type Receipt} from '../shared/experience';
+import {useDisplayReceipts} from './lib/display-receipts';
+import {PlatformNotices} from './components/PlatformNotices';
+import {AdvertisementTicker} from './components/AdvertisementTicker';
+import {restoredSessionView} from './lib/session-entry';
 import { VisitorNotices } from './components/VisitorNotices';
 import { AuditConsent, AuditPolicyStatus } from './components/AuditConsent';
 import { LiveReviewConsent } from './components/LiveReviewConsent';
@@ -69,11 +76,16 @@ function getInitialView(): AppView {
 }
 
 function AppContent() {
-  const [view, setView] = useState<AppView>(getInitialView);
+  const {t}=useExperience();
+  const [preferences,setPreferences]=useState<'settings'|'profile'|null>(null);
+  const [friendTyping,setFriendTyping]=useState<Record<string,boolean>>({});
+  const [privacyOpen,setPrivacyOpen]=useState(false);
+  const [view, setView] = useState<AppView>('landing');
   const [sessionRemoved,setSessionRemoved]=useState(false);
   const removedRef=useRef(false);
   const [noticeUpdate,setNoticeUpdate]=useState(0);
   const [profile, setProfile] = useState<VisitorPublicProfile | null>(null);
+  const [sessionStatus,setSessionStatus]=useState<'loading'|'retrying'|'ready'>('loading');
   const [welcomeKey,setWelcomeKey]=useState<string|null>(null);
   const seenWelcome=useRef(new Set<string>());
   const [supportUpdate,setSupportUpdate]=useState(0);
@@ -105,6 +117,15 @@ function AppContent() {
 
   // Friends state
   const [friends, setFriends] = useState<FriendSummary[]>([]);
+  const [selectedFriendshipId, setSelectedFriendshipId] = useState<string | null>(null);
+  const [unreadFriends, setUnreadFriends] = useState<Record<string, boolean>>({});
+  const [friendSendErrors,setFriendSendErrors] = useState<Record<string,string>>({});
+  const currentFriendView = useRef<{view:AppView;selected:string|null;visitorId:string|null;roomId:string|null}>({view:'landing',selected:null,visitorId:null,roomId:null});
+  useEffect(() => {
+    currentFriendView.current = {view,selected:selectedFriendshipId,visitorId:profile?.visitorId||null,roomId};
+    if (view==='friends' && selectedFriendshipId) setUnreadFriends(prev => prev[selectedFriendshipId] ? {...prev,[selectedFriendshipId]:false} : prev);
+  }, [view,selectedFriendshipId,profile?.visitorId,roomId]);
+  const seenFriendMessages = useRef(new Set<string>());
   const [messagesByFriendship, setMessagesByFriendship] = useState<Record<string, FriendMessage[]>>({});
   const [blockedNoticesByFriendship, setBlockedNoticesByFriendship] = useState<Record<string, BlockedNotice[]>>({});
   const [incomingCall, setIncomingCall] = useState<{
@@ -166,6 +187,22 @@ function AppContent() {
     return false;
   }, []);
 
+  // Mark Seen only when the relevant conversation is open, visible and focused.
+  useEffect(()=>{
+    if(!wsConnected||!profile?.visitorId)return;
+    const acknowledge=()=>{
+      if(document.visibilityState!=='visible'||!document.hasFocus())return;
+      const active=view==='chat'&&roomId?messages:view==='friends'&&selectedFriendshipId?messagesByFriendship[selectedFriendshipId]||[]:[];
+      const ids=active.filter(m=>m.senderId!==profile.visitorId&&receiptRank(m.receipt)<2).map(m=>m.id);
+      for(let i=0;i<ids.length;i+=100){
+        if(view==='chat'&&roomId)sendWs({type:'chat:receipt',roomId,ids:ids.slice(i,i+100),stage:'seen'});
+        else if(view==='friends'&&selectedFriendshipId)sendWs({type:'friend_chat:receipt',friendshipId:selectedFriendshipId,ids:ids.slice(i,i+100),stage:'seen'});
+      }
+    };
+    acknowledge();window.addEventListener('focus',acknowledge);document.addEventListener('visibilitychange',acknowledge);
+    return()=>{window.removeEventListener('focus',acknowledge);document.removeEventListener('visibilitychange',acknowledge);};
+  },[view,roomId,selectedFriendshipId,messages,messagesByFriendship,profile?.visitorId,wsConnected,sendWs]);
+
   // Test Firestore connectivity once on boot
   useEffect(() => {
 
@@ -175,13 +212,16 @@ function AppContent() {
   useEffect(() => {
     let cancelled = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let bootTimer:ReturnType<typeof setTimeout>|null=null;
+    let bootAttempts=0;
+    const typingTimeouts=new Map<string,ReturnType<typeof setTimeout>>();
 
     function handleRemoved(reason:string){
       if(cancelled||removedRef.current)return;
-      removedRef.current=true;setSessionRemoved(true);
+      removedRef.current=true;setSessionRemoved(true);setSessionStatus('ready');
       if(reconnectTimer)clearTimeout(reconnectTimer);
       pendingQueueModeRef.current=null;matchStatusRef.current='idle';
-      setProfile(null);setFeedbackPrompts([]);setFriends([]);setMessagesByFriendship({});setMessages([]);setBlockedNotices([]);
+      setProfile(null);setFeedbackPrompts([]);setFriends([]);setFriendTyping({});setSelectedFriendshipId(null);setUnreadFriends({});setFriendSendErrors({});seenFriendMessages.current.clear();setMessagesByFriendship({});setMessages([]);setBlockedNotices([]);
       setBlockedNoticesByFriendship({});setMatchStatus('idle');setRoomId(null);setPeer(null);
       setActiveRoomCall(null);setActiveFriendCall(null);setIncomingCall(null);setOutgoingRoomCall(null);setOutgoingFriendCall(null);setIncomingRoomCall(null);
       setPeerTyping(false);setCallNotice(null);setWsConnected(false);setSuspensionBanner(reason);
@@ -199,7 +239,8 @@ function AppContent() {
 
         ws.onopen = () => {
           if (cancelled||removedRef.current) return;
-          setWsConnected(true);setNoticeUpdate(n=>n+1);
+          setWsConnected(true);setNoticeUpdate(n=>n+1);setSupportUpdate(n=>n+1);
+          window.dispatchEvent(new Event('vibedisplay:refresh'));
           setWsError(null);
           void api.getChatFeedback().then(r=>{if(!cancelled&&!removedRef.current&&wsRef.current===ws)addFeedback(r.prompts);}).catch(()=>undefined);
           // A nickname may have changed while this browser was disconnected.
@@ -240,10 +281,16 @@ function AppContent() {
               if(updated.banned || !updated.verified || updated.trustScore < 40) { setActiveRoomCall(null); setActiveFriendCall(null); }
               if(!updated.verified || updated.verificationStatus !== 'approved') {
                 pendingQueueModeRef.current=null;
-                setMatchStatus('idle');setRoomId(null);setPeer(null);setFriends([]);setMessages([]);setMessagesByFriendship({});setIncomingCall(null);setOutgoingRoomCall(null);setOutgoingFriendCall(null);setIncomingRoomCall(null);
+                setMatchStatus('idle');setRoomId(null);setPeer(null);setFriends([]);setFriendTyping({});setSelectedFriendshipId(null);setUnreadFriends({});setFriendSendErrors({});seenFriendMessages.current.clear();setMessages([]);setMessagesByFriendship({});setIncomingCall(null);setOutgoingRoomCall(null);setOutgoingFriendCall(null);setIncomingRoomCall(null);
                 setView(prev=>prev==='chat'||prev==='friends'?'verify':prev);
               }
               if(updated.verified && updated.verificationStatus==='approved') void api.getFriends().then(r=>{if(!cancelled&&!removedRef.current)setFriends(r.friends);}).catch(()=>undefined);
+            } else if(type==='display:refresh'){
+              window.dispatchEvent(new Event('vibedisplay:refresh'));
+            } else if(type==='watch:update'){
+              window.dispatchEvent(new Event('vibewatch:update'));
+            } else if(type==='game:update'){
+              window.dispatchEvent(new Event('vibeplay:update'));
             } else if(type==='notice:update'){
               setNoticeUpdate(n=>n+1);
             } else if(type==='support:update'){
@@ -253,11 +300,12 @@ function AppContent() {
             } else if (type === 'visitor:renamed') {
               const id = String(data.visitorId || '');
               const name = String(data.displayHandle || '');
+              const experience={...(typeof data.avatar==='string'?{avatar:data.avatar as Avatar}:{}),...(Array.isArray(data.interests)?{interests:data.interests as Interest[]}:{}),...(typeof data.trustScore==='number'?{trustScore:data.trustScore}: {})};
               if (id && name) {
                 const gender=GENDER_OPTIONS.includes(data.gender as Gender)?data.gender as Gender:undefined;
                 const country=data.country as CountryInfo|undefined;
-                setPeer(prev=>prev?.visitorId===id ? {...prev, displayHandle:name,...(gender?{gender}:{}),...(country?{country}:{})} : prev);
-                setFriends(prev=>prev.map(f=>f.visitorId===id ? {...f,displayHandle:name,...(gender?{gender}:{}),...(country?{country}:{})} : f));
+                setPeer(prev=>prev?.visitorId===id ? {...prev,...experience, displayHandle:name,...(gender?{gender}:{}),...(country?{country}:{}),...(Array.isArray(data.badges)?{badges:data.badges as import('../shared/control').PublicBadge[]}:{})} : prev);
+                setFriends(prev=>prev.map(f=>f.visitorId===id ? {...f,...experience,displayHandle:name,...(gender?{gender}:{}),...(country?{country}:{}),...(Array.isArray(data.badges)?{badges:data.badges as import('../shared/control').PublicBadge[]}:{})} : f));
               }
             } else if (type === 'queue:waiting') {
               setWsError(null);
@@ -267,6 +315,7 @@ function AppContent() {
             } else if (type === 'live-review:state') {
               setLiveReviewEvent({roomId:String(data.roomId),review:(data.review as LiveReviewStatus|null)||null});
             } else if (type === 'room:matched') {
+              playVibeSound('match');
               setLiveReviewEvent(null);
               const matchedRoomId = String(data.roomId);
               const matchedMode = (data.mode as ChatMode) || 'text';
@@ -298,9 +347,20 @@ function AppContent() {
               setOutgoingRoomCall(null);
               setActiveRoomCall(null);
             } else if (type === 'room:typing') {
+              const active=String(data.roomId||'');
+              if(active!==currentFriendView.current.roomId)return;
+              const prior=typingTimeouts.get('room');if(prior)clearTimeout(prior);
               setPeerTyping(Boolean(data.isTyping));
+              if(data.isTyping)typingTimeouts.set('room',setTimeout(()=>setPeerTyping(false),2600));
+            } else if (type === 'chat:receipt') {
+              const ids=new Set(Array.isArray(data.ids)?data.ids:[]),stage=data.stage as Receipt;
+              setMessages(prev=>prev.map(m=>m.roomId===data.roomId&&ids.has(m.id)?{...m,receipt:latestReceipt(m.receipt,stage)}:m));
             } else if (type === 'chat:message') {
               const incoming = data.message as ChatMessage;
+              if(currentFriendView.current.visitorId&&incoming.senderId!==currentFriendView.current.visitorId){
+                playVibeSound('message');
+                sendWs({type:'chat:receipt',roomId:incoming.roomId,ids:[incoming.id],stage:'delivered'});
+              }
               setMessages((prev) => (prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]));
             } else if (type === 'moderation:blocked') {
               const notice: BlockedNotice = {
@@ -338,6 +398,7 @@ function AppContent() {
             } else if (type === 'friend:matched') {
               setFriendStatus('matched');
               setAlreadyFriends(true);
+              if (typeof data.friendshipId==='string') setSelectedFriendshipId(data.friendshipId);
               if (Array.isArray(data.friends)) {
                 setFriends(data.friends as FriendSummary[]);
               }
@@ -345,19 +406,44 @@ function AppContent() {
               if (typeof data.friendshipId === 'string') {
                 const fid = data.friendshipId;
                 setFriends((prev) => prev.filter((f) => f.friendshipId !== fid));
+                setUnreadFriends(prev=>({...prev,[fid]:false}));
+                setMessagesByFriendship(prev=>{const next={...prev};delete next[fid];return next;});
               } else {
                 void api.getFriends().then((r) => setFriends(r.friends)).catch(() => undefined);
               }
             } else if (type === 'friend:presence') {
               const fid = String(data.friendshipId);
               const isOnline = Boolean(data.online);
-              setFriends((prev) => prev.map((f) => (f.friendshipId === fid ? { ...f, online: isOnline } : f)));
+              if(!isOnline)setFriendTyping(prev=>({...prev,[fid]:false}));
+              setFriends((prev) => prev.map((f) => (f.friendshipId === fid ? { ...f, online: isOnline,...(typeof data.lastSeenAt==='string'?{lastSeenAt:data.lastSeenAt}:{}) } : f)));
+            } else if(type==='friend_chat:typing'){
+              const fid=String(data.friendshipId||'');
+              const prior=typingTimeouts.get(fid);if(prior)clearTimeout(prior);
+              setFriendTyping(prev=>({...prev,[fid]:Boolean(data.isTyping)}));
+              if(data.isTyping)typingTimeouts.set(fid,setTimeout(()=>setFriendTyping(prev=>({...prev,[fid]:false})),2600));
+            } else if(type==='friend_chat:receipt'){
+              const fid=String(data.friendshipId||''),ids=new Set(Array.isArray(data.ids)?data.ids:[]),stage=data.stage as Receipt;
+              setMessagesByFriendship(prev=>({...prev,[fid]:(prev[fid]||[]).map(m=>ids.has(m.id)?{...m,receipt:latestReceipt(m.receipt,stage)}:m)}));
+            } else if (type === 'friend_chat:unavailable') {
+              const fid=String(data.friendshipId||'');
+              if(fid) setFriendSendErrors(prev=>({...prev,[fid]:String(data.reason||'Unable to send this message.')}));
             } else if (type === 'friend_chat:message') {
               const fm = data.message as FriendMessage;
+              const current=currentFriendView.current;
+              if(current.visitorId&&fm.senderId!==current.visitorId){sendWs({type:'friend_chat:receipt',friendshipId:fm.friendshipId,ids:[fm.id],stage:'delivered'});setFriendTyping(prev=>({...prev,[fm.friendshipId]:false}));}
+              if (!seenFriendMessages.current.has(fm.id)) {
+                if(current.visitorId&&fm.senderId!==current.visitorId)playVibeSound('message');
+                seenFriendMessages.current.add(fm.id);
+                if(seenFriendMessages.current.size>1000) seenFriendMessages.current.delete(seenFriendMessages.current.values().next().value!);
+                if(current.visitorId && fm.senderId!==current.visitorId && (current.view!=='friends'||current.selected!==fm.friendshipId)){
+                  setUnreadFriends(prev=>({...prev,[fm.friendshipId]:true}));
+                }
+              }
+              if (fm.senderId===current.visitorId) setFriendSendErrors(prev=>({...prev,[fm.friendshipId]:''}));
               setMessagesByFriendship((prev) => {
                 const list = prev[fm.friendshipId] || [];
                 if (list.some((m) => m.id === fm.id)) return prev;
-                return { ...prev, [fm.friendshipId]: [...list, fm] };
+                return { ...prev, [fm.friendshipId]: [...list, fm].slice(-300) };
               });
               setFriends((prev) =>
                 prev.map((f) =>
@@ -462,14 +548,18 @@ function AppContent() {
 
     const boot = async () => {
       try {
-        const [publicStats, session] = await Promise.all([
-          api.getPublicStats().catch(() => null),
-          api.bootstrapSession(),
-        ]);
-        if (cancelled) return;
-        if (publicStats) setStats(publicStats);
+        const session=await api.bootstrapSession();
+        if(cancelled||removedRef.current)return;
+        setSessionStatus('ready');
+        const entry=restoredSessionView(session.profile);
+        if(entry==='chat'){
+          const key='vibematch.approval-welcome.'+session.profile.visitorId+'.'+(session.profile.verifiedAt||'approved');
+          seenWelcome.current.add(key);
+          try{localStorage.setItem(key,'1');}catch{/* The signed server session is authoritative. */}
+          setSelectedMode('text');
+        }
         setProfile(session.profile);
-        if(session.profile.verificationStatus==='pending' && window.location.pathname!=='/admin')setView('verify');
+        if(window.location.pathname!=='/admin')setView(entry);
         setFriends(session.friends);
         if (session.profile.banned) {
           setSuspensionBanner(session.profile.banReason || 'Your visitor session is currently suspended.');
@@ -477,14 +567,20 @@ function AppContent() {
         await connectSocket(session.wsTicket);
       } catch (err) {
         if(err instanceof ApiError&&err.code==='VISITOR_REMOVED'){handleRemoved(err.message);return;}
-        console.error('Session bootstrap error:', err);
+        if(cancelled||removedRef.current)return;
+        setSessionStatus('retrying');
+        const wait=Math.max(err instanceof ApiError?err.retryAfterMs||0:0,Math.min(30000,2500*2**Math.min(bootAttempts++,4)));
+        bootTimer=setTimeout(()=>void boot(),wait);
       }
     };
 
+    void api.getPublicStats().then(value=>{if(!cancelled)setStats(value);}).catch(()=>undefined);
     void boot();
     return () => {
       cancelled = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if(bootTimer)clearTimeout(bootTimer);
+      for(const timer of typingTimeouts.values())clearTimeout(timer);
       wsRef.current?.close();
     };
   }, []);
@@ -506,7 +602,8 @@ function AppContent() {
   useEffect(() => {
     const onPopState = () => {
       const path = window.location.pathname.replace(/\/+$/, '');
-      setView(path === '/admin' ? 'admin' : 'landing');
+      // The root router independently mounts the admin shell for /admin.
+      if(path!=='/admin')setView('landing');
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -525,10 +622,14 @@ function AppContent() {
   },[profile?.visitorId,profile?.verifiedAt,profile?.verified,profile?.verificationStatus,profile?.banned,view,sessionRemoved]);
 
   const handleNavigate = (target: AppView, anchor?: string) => {
-    if(removedRef.current&&target!=='admin'&&target!=='landing'){setView('landing');return;}
+    setPrivacyOpen(false);
+    if(target==='admin'){window.location.assign('/admin');return;}
+    if(removedRef.current&&target!=='landing'){setView('landing');return;}
+    if((target==='friends'||target==='chat'||target==='verify')&&!profile)return;
+    if(profile?.banned&&target!=='landing')return;
     if ((target === 'friends'||target==='chat') && (!profile?.verified||profile.verificationStatus!=='approved')) target = 'verify';
     setView(target);
-    const nextPath = target === 'admin' ? '/admin' : '/';
+    const nextPath = '/';
     if (window.location.pathname !== nextPath) {
       window.history.pushState({}, '', nextPath);
     }
@@ -543,6 +644,7 @@ function AppContent() {
 
   const handleStartMatching = () => {
     if(removedRef.current){setView("landing");setSuspensionBanner("Your visitor account was removed by an administrator.");return;}
+    if(!profile||profile.banned)return;
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
     }
@@ -565,9 +667,17 @@ function AppContent() {
   const handleLoadFriendMessages = useCallback(async (friendshipId: string) => {
     try {
       const resp = await api.getFriendMessages(friendshipId);
-      setMessagesByFriendship((prev) => ({ ...prev, [friendshipId]: resp.messages }));
+      if (removedRef.current) return;
+      const current=currentFriendView.current;
+      const ids=resp.messages.filter(m=>current.visitorId&&m.senderId!==current.visitorId&&receiptRank(m.receipt)<1).map(m=>m.id);
+      for(let i=0;i<ids.length;i+=100)sendWs({type:'friend_chat:receipt',friendshipId,ids:ids.slice(i,i+100),stage:'delivered'});
+      setMessagesByFriendship((prev) => {
+        const combined = new Map(resp.messages.map(m=>[m.id,m]));
+        for(const m of prev[friendshipId]||[]) {const latest=combined.get(m.id);combined.set(m.id,latest?{...latest,receipt:latestReceipt(latest.receipt,m.receipt)}:m);}
+        return {...prev,[friendshipId]:Array.from(combined.values()).sort((a,b)=>a.createdAt.localeCompare(b.createdAt)).slice(-300)};
+      });
     } catch {
-      // ignore
+      // A connection retry will refresh the selected history.
     }
   }, []);
 
@@ -578,30 +688,37 @@ function AppContent() {
     [sendWs]
   );
 
+  const unreadFriend = friends.find(f => unreadFriends[f.friendshipId]);
+  useDisplayReceipts(!sessionRemoved&&view!=='admin'?profile?.visitorId||null:null);
   return (
-    <div className={view === 'landing' ? 'h-dvh overflow-hidden bg-[var(--color-canvas)] text-[var(--color-ink)]' : 'min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]'}>
+    <div className={view === 'landing' ? 'vm-landing-shell flex min-h-dvh flex-col overflow-x-hidden bg-[var(--color-canvas)] text-[var(--color-ink)]' : 'min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]'}>
       {view !== 'landing' && (
         <Navbar
           currentView={view}
           onNavigate={handleNavigate}
           onStartMatching={handleStartMatching}
           friendsCount={friends.length}
+          onSettings={()=>setPreferences('settings')}
+          onPrivacy={view!=='admin'&&profile?.textReviewConsentAccepted?()=>setPrivacyOpen(v=>!v):undefined}
         />
       )}
 
+      {view!=='admin'&&<PlatformNotices landing={view==='landing'}/> }
       {(view==='chat'||view==='friends'||view==='verify')&&<SafetyHeadline/>}
+      {view==='landing'&&<AdvertisementTicker/>}
       {roomId&&matchStatus==='matched'&&view!=='admin'&&<LiveReviewConsent key={roomId} roomId={roomId} event={liveReviewEvent}/>} 
 
-      {suspensionBanner && (
-        <div className={`${view === 'landing' ? 'fixed inset-x-0 top-0 z-50' : ''} border-b border-[#a94c54] bg-[#451a1d] px-6 py-3 text-center text-sm text-[#ffd6d9]`}>
-          {suspensionBanner}
+      {view!=='admin' && suspensionBanner && (
+        <div className={`${view === 'landing' ? 'relative z-50' : ''} border-b border-[#a94c54] bg-[#451a1d] px-6 py-3 text-center text-sm text-[#ffd6d9]`}>
+          <span>{suspensionBanner}</span>
+          {sessionRemoved&&<div className="mt-2 flex flex-wrap items-center justify-center gap-2"><span className="text-xs">If an administrator has reopened your access, check again to register.</span><button type="button" className="rounded-md border border-[#ffd6d9]/40 px-3 py-1 text-xs font-semibold" onClick={()=>window.location.reload()}>Check access again</button></div>}
         </div>
       )}
 
       {!sessionRemoved&&profile&&view!=='admin'&&<VisitorNotices key={profile.visitorId} visitorId={profile.visitorId} updateSignal={noticeUpdate}/>}
-      {profile && view!=='admin' && view!=='landing' && (profile.banned || (profile.verified && profile.trustScore<40) || profile.verificationStatus==='rejected' || !!suspensionBanner) && <AppealPanel />}
+      {profile && view!=='admin' && (profile.banned || (view!=='landing' && ((profile.verified && profile.trustScore<40) || profile.verificationStatus==='rejected' || !!suspensionBanner))) && <AppealPanel />}
 
-      {incomingCall && view !== 'friends' && (
+      {incomingCall && view !== 'friends' && view!=='admin' && (
         <div className={`${view === 'landing' ? 'fixed inset-x-0 top-0 z-50' : ''} border-b border-[var(--color-brand)]/35 bg-[var(--color-brand-soft)] px-6 py-3`}>
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
             <p className="text-sm text-[var(--color-ink)]">
@@ -611,6 +728,7 @@ function AppContent() {
               <button
                 type="button"
                 onClick={() => {
+                  setSelectedFriendshipId(incomingCall.friendshipId);
                   handleNavigate('friends');
                   sendWs({ type: 'friend_call:accept', friendshipId: incomingCall.friendshipId });
                   setIncomingCall(null);
@@ -634,12 +752,24 @@ function AppContent() {
         </div>
       )}
 
+      {view!=='friends' && view!=='admin' && profile?.verified && profile.verificationStatus==='approved' && !profile.banned && !sessionRemoved && unreadFriend && (
+        <div className="border-b border-emerald-500/30 bg-[var(--color-brand-soft)] px-4 py-3">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
+            <span className="text-sm text-[var(--color-ink)]">New message from <strong>{unreadFriend.displayHandle}</strong></span>
+            <button type="button" className="rounded-lg bg-[var(--color-brand)] px-4 py-2 text-xs font-semibold text-white" onClick={()=>{setSelectedFriendshipId(unreadFriend.friendshipId);handleNavigate('friends');}}>{t('Open chat')}</button>
+          </div>
+        </div>
+      )}
+
       {view === 'landing' && (
         <LandingView
           stats={stats}
           country={profile?.country || null}
           verified={Boolean(profile?.verified)}
+          sessionStatus={sessionStatus}
+          entryBlocked={sessionRemoved||Boolean(profile?.banned)}
           onStartMatching={handleStartMatching}
+          onSettings={()=>setPreferences('settings')}
         />
       )}
 
@@ -651,7 +781,7 @@ function AppContent() {
         />
       )}
 
-      {view==='chat'&&profile?.verified&&profile.verificationStatus==='approved'&&profile.textReviewConsentAccepted&&<AuditPolicyStatus onWithdraw={p=>{pendingQueueModeRef.current=null;setProfile(p);}}/>}
+      {privacyOpen&&view!=='landing'&&view!=='admin'&&profile?.textReviewConsentAccepted&&<AuditPolicyStatus onClose={()=>setPrivacyOpen(false)} onWithdraw={p=>{setPrivacyOpen(false);pendingQueueModeRef.current=null;setProfile(p);}}/>}
       {view === 'chat' && profile && (
         (profile.verified && profile.verificationStatus==='approved') ? (
           !profile.textReviewConsentAccepted ? <AuditConsent onAccepted={setProfile} onDecline={()=>handleNavigate('landing')}/> : <ConversationWorkspace
@@ -735,9 +865,10 @@ function AppContent() {
             }}
             onSendMessage={(text) => sendWs({ type: 'chat:send', text, clientMessageId: `c_${Date.now()}` })}
             onTyping={(isTyping) => sendWs({ type: 'room:typing', isTyping })}
+            onEditProfile={()=>setPreferences('profile')}
             onAddFriend={() => sendWs({ type: 'friend:request' })}
             onSendSignal={(t, p, rId) => handleSendSignal(t, p, rId)}
-            onOpenFriends={() => handleNavigate('friends')}
+            onOpenFriends={() => {const friend=friends.find(f=>f.visitorId===peer?.visitorId);if(friend)setSelectedFriendshipId(friend.friendshipId);handleNavigate('friends');}}
           />
         ) : (
           <VerificationGate
@@ -760,9 +891,18 @@ function AppContent() {
           callNotice={callNotice}
           signalHandlerRef={friendSignalRef}
           onLoadMessages={handleLoadFriendMessages}
-          onSendFriendMessage={(friendshipId, text) =>
-            sendWs({ type: 'friend_chat:send', friendshipId, text, clientMessageId: `fc_${Date.now()}` })
-          }
+          wsConnected={wsConnected}
+          selectedId={selectedFriendshipId}
+          typing={friendTyping}
+          onTyping={(friendshipId,isTyping)=>sendWs({type:'friend_chat:typing',friendshipId,isTyping})}
+          onEditProfile={()=>setPreferences('profile')}
+          onSelectFriend={setSelectedFriendshipId}
+          unreadFriends={unreadFriends}
+          sendErrors={friendSendErrors}
+          onSendFriendMessage={(friendshipId, text) => {
+            setFriendSendErrors(prev=>({...prev,[friendshipId]:''}));
+            return sendWs({ type: 'friend_chat:send', friendshipId, text, clientMessageId: `fc_${Date.now()}_${Math.random().toString(36).slice(2,10)}` });
+          }}
           onStartMatching={handleStartMatching}
           onFriendRemoved={(fid) => setFriends((prev) => prev.filter((f) => f.friendshipId !== fid))}
           onCallAction={(action, friendshipId, mode) => {
@@ -787,18 +927,40 @@ function AppContent() {
         />
       )}
 
+      <VibePreferences externalOpen={preferences!==null} profileOpen={preferences==='profile'} onClose={()=>setPreferences(null)} profile={profile} onUpdate={setProfile}/>
       {!sessionRemoved && profile && view!=='admin' && <VisitorAdminInbox key={profile.visitorId} profile={profile} updateSignal={supportUpdate} onProfileUpdate={setProfile} />}
       {!sessionRemoved&&profile&&view!=='admin'&&!welcomeKey&&feedbackPrompts[0]&&<ChatFeedbackDialog key={feedbackPrompts[0].id} prompt={feedbackPrompts[0]} onComplete={id=>{completedFeedback.current.add(id);setFeedbackPrompts(prev=>prev.filter(p=>p.id!==id));}}/>}
       {welcomeKey&&!sessionRemoved&&view!=='admin'&&profile?.verified&&profile.verificationStatus==='approved'&&!profile.banned&&<VerificationWelcome profile={profile} onContinue={()=>{seenWelcome.current.add(welcomeKey);try{localStorage.setItem(welcomeKey,'1');}catch{/* memory fallback */}setWelcomeKey(null);setSelectedMode('text');setView('chat');window.scrollTo({top:0,behavior:'auto'});}}/>}
-      {view === 'admin' && <AdminDashboard />}
+
     </div>
   );
 }
 
+// Admin authentication is independent of anonymous visitor identity.
+// Never mount the visitor bootstrap, WebSocket, removal banners or consent
+// flow on the administrator route, even when a stale visitor cookie exists.
+function AdminPage(){
+  return <div className="min-h-screen bg-[var(--color-canvas)] text-[var(--color-ink)]">
+    <header className="border-b border-[var(--color-line)] bg-[var(--color-canvas)]">
+      <div className="mx-auto flex max-w-[1500px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
+        <img src="/assets/aistudio/VibeMatch_BD_Signature_Logo_3ec6d2fd.png" alt="VibeMatch BD" className="h-10 w-44 object-cover object-center mix-blend-lighten"/>
+        <a href="/" className="rounded-lg border border-[var(--color-line)] px-3 py-2 text-xs font-medium hover:border-cyan-500/50">Visitor site</a>
+      </div>
+    </header>
+    <AdminDashboard/>
+  </div>;
+}
 export default function App() {
+  const [adminRoute,setAdminRoute]=useState(()=>getInitialView()==='admin');
+  useEffect(()=>{if(adminRoute){document.documentElement.dataset.vibeTheme='dark';document.documentElement.lang='en';}},[adminRoute]);
+  useEffect(()=>{
+    const sync=()=>setAdminRoute(getInitialView()==='admin');
+    window.addEventListener('popstate',sync);
+    return ()=>window.removeEventListener('popstate',sync);
+  },[]);
   return (
     <ErrorBoundary>
-      <AppContent />
+      {adminRoute?<AdminPage/>:<ExperienceProvider><AppContent/></ExperienceProvider>}
     </ErrorBoundary>
   );
 }

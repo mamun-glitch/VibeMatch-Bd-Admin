@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {dirname,join} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {build} from 'esbuild';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createElement} from 'react';
+const root=dirname(dirname(fileURLToPath(import.meta.url))),temp=mkdtempSync(join(root,'.watch-ui-'));
+try{
+ await build({absWorkingDir:root,entryPoints:['src/components/VibeWatchPanel.tsx','src/components/SafetyHeadline.tsx','src/components/AdvertisementTicker.tsx','src/components/AdvertisementMedia.tsx','src/components/AuditConsent.tsx','src/components/Navbar.tsx'],bundle:true,platform:'node',format:'esm',packages:'external',loader:{'.css':'empty'},jsx:'automatic',outdir:temp,outExtension:{'.js':'.mjs'}});
+ const {VibeWatchPanel,youtubeEmbedUrl}=await import(pathToFileURL(join(temp,'VibeWatchPanel.mjs')).href);
+ const {SafetyHeadline,SAFETY_WARNING}=await import(pathToFileURL(join(temp,'SafetyHeadline.mjs')).href);
+ const {AdvertisementStrip}=await import(pathToFileURL(join(temp,'AdvertisementTicker.mjs')).href);
+ const collapsed=renderToStaticMarkup(createElement(VibeWatchPanel,{context:{roomId:'test-room'}}));
+ assert.match(collapsed,/Watch Together/);assert.doesNotMatch(collapsed,/<iframe/);
+ const src=new URL(youtubeEmbedUrl('AaBbCcDdEeF','https://vibematchbd.com'));
+ assert.equal(src.hostname,'www.youtube.com');assert.equal(src.pathname,'/embed/AaBbCcDdEeF');assert.equal(src.searchParams.get('origin'),'https://vibematchbd.com');assert.equal(src.searchParams.get('autoplay'),'0');assert.equal(src.searchParams.get('enablejsapi'),'1');
+ assert.throws(()=>youtubeEmbedUrl('../bad','https://vibematchbd.com'));
+ const safety=renderToStaticMarkup(createElement(SafetyHeadline));
+ assert.match(safety,/vibe-safety-headline/);assert.match(safety,/bg-\[#471d23\]/);assert.match(safety,/text-red-400/);assert.equal(safety.split(SAFETY_WARNING).length-1,3);assert.match(safety,/Pause safety headline/);assert.match(safety,/vibe-safety-track/);assert.doesNotMatch(safety,/vibe-notice-safety-button/);
+ const ads=renderToStaticMarkup(createElement(AdvertisementStrip,{compact:true,ads:[{id:'paid-campaign',title:'Sample paid campaign',message:'Special launch promotion',endsAt:Date.now()+60000}]}));
+ assert.match(ads,/ad-banner-compact/);assert.match(ads,/Advertisement/);assert.match(ads,/Sample paid campaign/);assert.match(ads,/Special launch promotion/);assert.match(ads,/data-display-source="advertisement"/);
+ const {AdvertisementMedia}=await import(pathToFileURL(join(temp,'AdvertisementMedia.mjs')).href);
+ const sampleAd={id:'creative',title:'Test sponsor',message:'Find out more',endsAt:Date.now()+60000,destination:'https://example.com/'};
+ const img=renderToStaticMarkup(createElement(AdvertisementMedia,{ad:{...sampleAd,media:{kind:'image',assetId:'sample.png'}}}));assert.match(img,/advertisements\/media\/sample.png/);assert.match(img,/noopener noreferrer sponsored/);
+ const video=renderToStaticMarkup(createElement(AdvertisementMedia,{ad:{...sampleAd,media:{kind:'video',assetId:'sample.mp4'}}}));assert.match(video,/<video/);assert.match(video,/muted=""/);
+ const yt=renderToStaticMarkup(createElement(AdvertisementMedia,{ad:{...sampleAd,media:{kind:'youtube',videoId:'AaBbCcDdEeF'}}}));assert.doesNotMatch(yt,/<iframe/);assert.match(yt,/Watch sponsored video/);
+ const {Navbar}=await import(pathToFileURL(join(temp,'Navbar.mjs')).href);
+ assert.match(renderToStaticMarkup(createElement(Navbar,{currentView:'chat',onNavigate:()=>{},onStartMatching:()=>{},friendsCount:0,onPrivacy:()=>{}})),/Privacy Settings/);
+ const app=readFileSync(join(root,'src/App.tsx'),'utf8');assert.match(app,/privacyOpen&&view!==/);assert.doesNotMatch(app,/&&profile.textReviewConsentAccepted&&<AuditPolicyStatus onWithdraw/);
+ const css=readFileSync(join(root,'src/index.css'),'utf8');assert.match(css,/\.vibe-safety-track\{[^}]*animation:vibe-safety-scroll 38s linear infinite/);assert.match(css,/@keyframes vibe-safety-scroll/);assert.match(css,/\.vibe-notice-ad \.ad-banner-compact\{[^}]*#153b29/);
+ console.log('PASS: collapsed watch without third-party iframe, trusted embed URL, full safety text, red safety CSS, compact sponsored ad labels, text and display receipt tags.');
+}finally{rmSync(temp,{recursive:true,force:true});}

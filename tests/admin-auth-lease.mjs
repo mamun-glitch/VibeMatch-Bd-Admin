@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import {AdminAuthLease} from '../server/admin-auth-lease.ts';
+let now=1_000_000,calls=0,allow=true;
+const cache=new AdminAuthLease(()=>now);
+const token=(expiry,extra='a')=>'header.'+Buffer.from(JSON.stringify({exp:expiry})).toString('base64url')+'.signature-'+extra;
+const valid=token(2000);
+const verified={status:'verified',admin:{uid:'admin',email:'admin@example.invalid'}};
+const outage={status:'unavailable',retryAfter:30,diagnosticCode:'FIREBASE_LOOKUP_TIMEOUT'};
+let result=verified;
+const lookup=async()=>{calls++;return result;};
+const check=(t=valid,sensitive=false)=>cache.verify(t,sensitive,lookup,()=>allow);
+assert.deepEqual(await Promise.all([check(),check(),check()]),[verified,verified,verified]);
+assert.equal(calls,1);
+for(let i=0;i<12;i++){now+=1000;assert.deepEqual(await check(),verified);}
+assert.equal(calls,1);
+now+=4000;result=outage;
+assert.deepEqual(await check(valid,true),outage);
+assert.equal(calls,2);
+assert.deepEqual(await check(),verified); // existing read lease is not extended
+assert.equal((await check(valid,true)).status,'unavailable');assert.equal(calls,2);
+now=1_091_000;assert.deepEqual(await check(),outage);assert.equal(calls,3);
+result=verified;now+=31_000;assert.deepEqual(await check(),verified);assert.equal(calls,4);
+allow=false;assert.deepEqual(await check(),{status:'denied'});assert.equal(calls,4);
+allow=true;result={status:'denied'};assert.deepEqual(await check(),result);assert.equal(calls,5);
+result=verified;
+const short=token(Math.floor(now/1000)+2,'short');
+assert.deepEqual(await check(short),verified);
+now+=3000;result={status:'denied'};assert.deepEqual(await check(short),result);
+result=verified;
+const before=calls;
+await check('non-jwt');await check('non-jwt');assert.equal(calls,before+2);
+const other=token(3000,'other');
+result={status:'denied'};assert.deepEqual(await check(other),result);
+console.log('PASS: coalesced verification, lease bounds, sensitive checks, outage backoff, allowlist and exact-token isolation, expiry, no cache without expiry.');

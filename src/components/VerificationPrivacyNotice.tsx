@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 
-export const VERIFICATION_PRIVACY_NOTICE='Your selfie is stored encrypted and accessible only to authorized administrators. Approved selfies are kept while your visitor account exists. Rejected or expired submissions are deleted. To request deletion of your visitor account and selfie, contact the platform administrator. Limited backup copies may expire later. No automated facial recognition is used. A selfie alone cannot establish age, liveness or gender. Your gender is self-declared. You may choose Prefer not to say; administrators can correct or hide your public gender after clarification.';
+export const VERIFICATION_PRIVACY_NOTICE='Your selfie is stored encrypted and processed locally by an automated face/quality detector and accessible only to authorized administrators. Approved selfies are kept while your visitor account exists. Rejected or expired submissions are deleted. To request deletion of your visitor account and selfie, contact the platform administrator. Limited backup copies may expire later. No automated identity matching or gender estimation is used. Local face detection checks whether a clear face is visible. A selfie alone cannot establish age, liveness or gender. Your gender is self-declared. You may choose Prefer not to say; administrators can correct or hide your public gender after clarification.';
 
 export function VerificationPrivacyNotice({onClose}:{onClose:()=>void}){
   useEffect(()=>{const close=(e:KeyboardEvent)=>{if(e.key==='Escape')onClose();};window.addEventListener('keydown',close);return()=>window.removeEventListener('keydown',close);},[onClose]);

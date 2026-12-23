@@ -1,3 +1,6 @@
+import {advanceReceipts,type Avatar,type Interest} from '../shared/experience';
+import {platformClosed,reportPriority,type PublicBadge,type ManualBadge,type BadgeHistory,type Announcement,type AdminAudit,type ManagedAdminGrant,type AdminAccessEvent} from '../shared/control.ts';
+import { adStatus, MAX_ADS, MAX_ACTIVE_ADS, type Advertisement, type AdvertisementAction, type PublicAdvertisement, type AdCreative } from '../shared/advertisement.ts';
 import { UNKNOWN_COUNTRY } from './geo.ts';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -23,7 +26,7 @@ import type {
   ManualVerificationRequest,
   SafetyAppeal,
   TrustReview, VisitorNotice, NoticePlacement,
-  VerificationStatus,
+  VerificationStatus, SelfieScreen,
   ModerationCategory,
   ModerationLogRecord,
   ModerationSeverity,
@@ -36,8 +39,10 @@ import type {
 } from '../shared/types.ts';
 
 export interface StoredVisitor {
+  avatar?:Avatar; interests?:Interest[]; lastOnlineAt?:string;
   visitorId: string;
   textReviewConsentVersion?:string;
+  entryAcceptance?:{gender:Gender;localScreenConsent:boolean;acceptedAt:string};
   textReviewConsentAt?:string;
   displayHandle: string;
   displayNameAssignedAt?: string;
@@ -59,6 +64,9 @@ export interface StoredVisitor {
   previousSelfieDigest?: string;
   provisionalNameAssigned?: boolean;
   verificationRequestId?: string;
+  selfieScreen?: SelfieScreen;
+  localScreenConsent?: boolean;
+  assuranceExpiresAt?: number;
   verificationSubmittedAt?: string;
   verificationReviewedAt?: string | null;
   verificationReviewedBy?: string | null;
@@ -112,8 +120,8 @@ interface PersistedSchema {
   friendRequests: StoredFriendRequest[];
   friendships: Record<string, StoredFriendship>;
   friendMessages: Record<string, FriendMessage[]>;
-  supportMessages: Record<string, Array<AdminSupportMessage & { adminUid?: string }>>;
-  visitorNotices: Record<string,VisitorNotice[]>;
+  supportMessages: Record<string, Array<AdminSupportMessage & { adminUid?: string;messageSessionId?:string }>>;
+  visitorNotices: Record<string,Array<VisitorNotice & {messageSessionId?:string}>>;
   callPairs: Record<string,{userA:string;userB:string;countA:number;countB:number;exchanges?:number;pendingSender?:string;voice?:CallApplication;video?:CallApplication}>;
   blocks: StoredBlock[];
   reports: ReportRecord[];
@@ -124,6 +132,16 @@ interface PersistedSchema {
   appeals: SafetyAppeal[];
   trustReviews: TrustReview[];
   liveTextReviewAudits: LiveTextReviewAudit[];
+  advertisements: Advertisement[];
+  adViewers:Record<string,Record<string,number>>;
+  manualBadges:Record<string,PublicBadge[]>;
+  badgeHistory:BadgeHistory[];
+  announcements:Announcement[];
+  adminAudit:AdminAudit[];
+  managedAdmins:Record<string,ManagedAdminGrant>;
+  adminAccessHistory:AdminAccessEvent[];
+  adminPasswordAttempts:{keyId:string;windowStartedAt:number;attempts:number;lockedUntil:number}|null;
+  removedVisitorRecovery:Record<string,'removed'|'blocked'|'allowed'|'used'>;
   config: PlatformConfig;
   analytics: {
     totalMatches: number;
@@ -150,6 +168,9 @@ const PHOTO_EXTS: PhotoExt[] = ['jpg', 'png', 'webp'];
 const SAFE_VISITOR_ID = /^vm_[a-f0-9]{8,32}$/;
 
 const DEFAULT_CONFIG: PlatformConfig = {
+  verificationMode: 'hybrid',
+  limitedLobbyEnabled: true,
+  gameTicTacToe:true,gameRockPaperScissors:true,gameLudo:true,watchTogether:true,
   turnWarningGB: 700,
   turnCutoffGB: 800,
   turnBudgetPaused: false,
@@ -161,7 +182,7 @@ const DEFAULT_CONFIG: PlatformConfig = {
   voiceCallsEnabled: false,
   videoCallsEnabled: false,
   autoSuspendThreshold: 5,
-  maintenanceMode: false,
+  maintenanceMode: false, matchingPaused:false,newEntryDisabled:false,textChatDisabled:false,publicShutdown:false,maintenanceWindow:null,supplementalPolicy:"",
   welcomeNotice: 'Welcome to VibeMatch BD. Keep conversations respectful and never share personal contact information.',
   updatedAt: new Date().toISOString(),
 };
@@ -200,6 +221,8 @@ function createEmptyStore(): PersistedSchema {
     appeals: [],
     trustReviews: [],
     liveTextReviewAudits: [],
+    advertisements: [],
+    adViewers:{},manualBadges:{},badgeHistory:[],announcements:[],adminAudit:[],managedAdmins:{},adminAccessHistory:[],adminPasswordAttempts:null,removedVisitorRecovery:{},
     customRules: [
       {
         id: 'rule_whatsapp_evasion',
@@ -247,6 +270,15 @@ function createEmptyStore(): PersistedSchema {
 
 class DurableStore {
   private data: PersistedSchema;
+  // Identity and moderation are durable; the visitor-facing admin inbox is not.
+  // A fresh bootstrap replaces this visit's message scope, without deleting history.
+  private messageSessions=new Map<string,string>();
+  public startVisitorMessageSession(id:string){
+    this.messageSessions.set(id,generateId('visitmsg'));
+  }
+  public ensureVisitorMessageSession(id:string){
+    if(!this.messageSessions.has(id))this.startVisitorMessageSession(id);
+  }
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
 
   private db: DatabaseSync;
@@ -292,11 +324,11 @@ class DurableStore {
     this.db.prepare('INSERT INTO state(id,snapshot) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot').run(JSON.stringify(snapshot));
   }
   public hasTextReviewConsent(visitorId:string):boolean{return this.getVisitor(visitorId)?.textReviewConsentVersion===TEXT_REVIEW_POLICY_VERSION;}
-  public setTextReviewConsent(visitorId:string,accept:boolean):boolean {
+  public setTextReviewConsent(visitorId:string,accept:boolean,entry?:{gender:Gender;localScreenConsent:boolean}):boolean {
     const v=this.getVisitor(visitorId);if(!v)return false;
-    if(accept===this.hasTextReviewConsent(visitorId))return true;
-    if(accept){v.textReviewConsentVersion=TEXT_REVIEW_POLICY_VERSION;v.textReviewConsentAt=new Date().toISOString();}
-    else {delete v.textReviewConsentVersion;delete v.textReviewConsentAt;}
+    if(accept===this.hasTextReviewConsent(visitorId)&&!entry)return true;
+    if(accept){v.textReviewConsentVersion=TEXT_REVIEW_POLICY_VERSION;v.textReviewConsentAt=new Date().toISOString();if(entry)v.entryAcceptance={...entry,acceptedAt:new Date().toISOString()};}
+    else {delete v.textReviewConsentVersion;delete v.textReviewConsentAt;delete v.entryAcceptance;}
     this.flushSync(this.data);return true;
   }
   public recordLiveTextReview(audit:LiveTextReviewAudit){this.data.liveTextReviewAudits.unshift(audit);if(this.data.liveTextReviewAudits.length>1000)this.data.liveTextReviewAudits.length=1000;this.flushSync(this.data);}
@@ -305,7 +337,9 @@ class DurableStore {
   private appendVisitorNotice(id:string,notice:Omit<VisitorNotice,'id'|'createdAt'>):VisitorNotice {
     const item:VisitorNotice={...notice,id:generateId('notice'),createdAt:new Date().toISOString()};
     const list=this.data.visitorNotices[id]||(this.data.visitorNotices[id]=[]);
-    list.push(item);
+    const scoped=!!notice.messageId||notice.kind==='message'||notice.kind==='warning';
+    const messageSessionId=scoped?this.messageSessions.get(id):undefined;
+    list.push({...item,...(messageSessionId?{messageSessionId}:{})});
     if(list.length>100)list.splice(0,list.length-100);
     return item;
   }
@@ -313,7 +347,15 @@ class DurableStore {
     if(!this.getVisitor(id))return null;
     const item=this.appendVisitorNotice(id,notice);this.flushSync(this.data);return item;
   }
-  public getVisitorNotices(id:string):VisitorNotice[]{return this.data.visitorNotices[id]||[];}
+  public getVisitorNotices(id:string):VisitorNotice[]{
+    const session=this.messageSessions.get(id);
+    const now=Date.now();
+    const activeManual=(this.data.manualBadges[id]||[]).filter(b=>b.expiresAt===null||b.expiresAt>now);
+    return (this.data.visitorNotices[id]||[])
+      .filter(n=>(!n.messageId&&n.kind!=='message'&&n.kind!=='warning')||!!session&&n.messageSessionId===session)
+      .filter(n=>!n.badgeReward||activeManual.some(b=>b.name===n.badgeReward!.name))
+      .map(({messageSessionId:_,...notice})=>notice);
+  }
   public dismissVisitorNotice(id:string,noticeId:string){
     this.data.visitorNotices[id]=(this.data.visitorNotices[id]||[]).filter(n=>n.id!==noticeId);this.flushSync(this.data);
   }
@@ -354,6 +396,148 @@ class DurableStore {
   public reviewAppeal(id:string,status:'resolved'|'dismissed',note:string,reviewer:string){
     const a=this.data.appeals.find(x=>x.id===id && x.status==='open');if(!a)return null;
     a.status=status;a.note=note;a.reviewedBy=reviewer;this.scheduleSave();return a;
+  }
+
+  public close(){this.db.close();}
+  public getAdvertisements():Advertisement[]{return [...this.data.advertisements].sort((a,b)=>b.updatedAt-a.updatedAt);}
+  public activeAdvertisements(now=Date.now()):PublicAdvertisement[]{
+    if(platformClosed(this.data.config))return [];
+    return this.getAdvertisements().filter(ad=>adStatus(ad,now)==='active').map(({id,title,message,endsAt,media,destination})=>({id,title,message,endsAt,...(media?{media}:{}),...(destination?{destination}:{})}));
+  }
+  public createAdvertisement(title:string,message:string,durationMinutes:number,now=Date.now(),startsAt=now,creative:AdCreative={}){
+    if(this.data.advertisements.length>=MAX_ADS||this.data.advertisements.filter(a=>['active','scheduled','paused'].includes(adStatus(a,now))).length>=MAX_ACTIVE_ADS)return null;
+    const ad:Advertisement={id:generateId('ad'),title,message,createdAt:now,updatedAt:now,startsAt,endsAt:startsAt+durationMinutes*60_000,stoppedAt:null,impressions:0,uniqueReach:0,clicks:0,mediaViews:0,...(creative.media?{media:creative.media}:{}),...(creative.destination?{destination:creative.destination}:{})};
+    this.data.advertisements.unshift(ad);this.flushSync(this.data);return ad;
+  }
+  public changeAdvertisement(id:string,action:AdvertisementAction,now=Date.now()){
+    const ad=this.data.advertisements.find(a=>a.id===id);if(!ad)return null;
+    if(action.action==='edit'){ad.title=action.title;ad.message=action.message;if(action.media!==undefined){if(action.media)ad.media=action.media;else delete ad.media;}if(action.destination!==undefined){if(action.destination)ad.destination=action.destination;else delete ad.destination;}}
+    else if(action.action==='stop'){if(ad.stoppedAt===null)ad.stoppedAt=now;delete ad.pausedRemainingMs;}
+    else if(action.action==='pause'){if(adStatus(ad,now)!=='active')return null;ad.pausedRemainingMs=ad.endsAt-now;}
+    else if(action.action==='resume'){if(adStatus(ad,now)!=='paused')return null;ad.startsAt=now;ad.endsAt=now+ad.pausedRemainingMs!;delete ad.pausedRemainingMs;}
+    else if(action.action==='publish'){
+      if(this.data.advertisements.filter(a=>a.id!==id&&['active','scheduled','paused'].includes(adStatus(a,now))).length>=MAX_ACTIVE_ADS)return null;
+      ad.startsAt=action.startsAt||now;ad.endsAt=ad.startsAt+action.durationMinutes*60_000;ad.stoppedAt=null;delete ad.pausedRemainingMs;
+    }
+    ad.updatedAt=now;this.flushSync(this.data);return ad;
+  }
+  public deleteAdvertisement(id:string){
+    const index=this.data.advertisements.findIndex(a=>a.id===id);if(index<0)return false;
+    this.data.advertisements.splice(index,1);delete this.data.adViewers[id];this.flushSync(this.data);return true;
+  }
+
+  public recordAdImpression(id:string,visitorId:string,now=Date.now()){
+    const ad=this.data.advertisements.find(a=>a.id===id);
+    if(!ad||platformClosed(this.data.config)||adStatus(ad,now)!=='active'||!this.getVisitor(visitorId))return false;
+    const key=crypto.createHash('sha256').update(id+':'+visitorId).digest('hex');
+    const viewers=this.data.adViewers[id]||(this.data.adViewers[id]={});
+    if(viewers[key]!==undefined&&now-viewers[key]<60_000)return false;
+    // Bounded campaign-specific browser counters, no cross-campaign profile.
+    if(viewers[key]===undefined){if(Object.keys(viewers).length>=10000)return false;ad.uniqueReach=(ad.uniqueReach||0)+1;}
+    viewers[key]=now;ad.impressions=(ad.impressions||0)+1;this.scheduleSave();return true;
+  }
+  public recordAdInteraction(id:string,visitorId:string,kind:'click'|'media',now=Date.now()){
+    const ad=this.data.advertisements.find(a=>a.id===id);
+    if(!ad||platformClosed(this.data.config)||adStatus(ad,now)!=='active'||!this.getVisitor(visitorId)||(kind==='click'?!ad.destination:!ad.media))return false;
+    if(kind==='click')ad.clicks=(ad.clicks||0)+1;else ad.mediaViews=(ad.mediaViews||0)+1;
+    this.scheduleSave();return true;
+  }
+  public badgesFor(id:string,now=Date.now()):PublicBadge[]{
+    const v=this.getVisitor(id);
+    if(!v?.verified||v.verificationStatus!=='approved'||v.verificationHold||this.isVisitorBanned(id).banned)return [];
+    const badges:PublicBadge[]=[{name:'Verified',expiresAt:null,source:'earned'}];
+    const score=this.getTrustScore(id);
+    if(score>=80)badges.push({name:'Trusted',expiresAt:null,source:'earned'});
+    if(score>=95)badges.push({name:'Elite',expiresAt:null,source:'earned'});
+    if(score>=60&&this.data.trustReviews.filter(r=>r.visitorId===id&&r.source==='positive_feedback').length>=3)badges.push({name:'Friendly',expiresAt:null,source:'earned'});
+    for(const b of this.data.manualBadges[id]||[])if((b.expiresAt===null||b.expiresAt>now)&&!badges.some(x=>x.name===b.name))badges.push(b);
+    return badges;
+  }
+  public changeBadge(id:string,name:ManualBadge,action:'assign'|'remove',expiresAt:number|null,by:string){
+    const visitor=this.getVisitor(id),now=Date.now();
+    if(!visitor||(action==='assign'&&!this.badgesFor(id,now).some(b=>b.name==='Verified')))return null;
+    const previous=this.data.manualBadges[id]||[];
+    const existing=previous.find(b=>b.name===name);
+    const active=!!existing&&(existing.expiresAt===null||existing.expiresAt>now);
+    const list=previous.filter(b=>b.name!==name);
+    if(action==='assign')list.push({name,source:'admin',expiresAt});
+    const awarded=action==='assign'&&!active;
+    const changed=action==='assign'?(!active||existing!.expiresAt!==expiresAt):!!existing;
+    if(changed){
+      this.data.manualBadges[id]=list;
+      // One durable reward per new grant. An expiry update changes the existing
+      // undelivered notice, while expiry/revocation never leaves a stale reward.
+      if(action==='remove'||awarded){
+        this.data.visitorNotices[id]=(this.data.visitorNotices[id]||[]).filter(n=>n.badgeReward?.name!==name);
+      }else {
+        for(const n of this.data.visitorNotices[id]||[])if(n.badgeReward?.name===name)n.badgeReward.expiresAt=expiresAt;
+      }
+      if(awarded)this.appendVisitorNotice(id,{kind:'reward',placement:'top',title:'New badge unlocked!',text:'An administrator awarded you the '+name+' badge.',badgeReward:{name,expiresAt}});
+      this.data.badgeHistory.unshift({visitorId:id,name,action,at:now,by,expiresAt:action==='assign'?expiresAt:null});
+      this.data.badgeHistory=this.data.badgeHistory.slice(0,1000);
+      // Persist assignment and reward atomically in the same store snapshot.
+      this.flushSync(this.data);
+    }
+    return {awarded,changed,manualBadges:list.filter(b=>b.expiresAt===null||b.expiresAt>now)};
+  }
+  public badgeOverview(){return Object.fromEntries(Object.keys(this.data.manualBadges).filter(id=>this.getVisitor(id)).map(id=>[id,(this.data.manualBadges[id]||[]).filter(b=>b.expiresAt===null||b.expiresAt>Date.now())]));}
+  public getBadgeHistory(){return this.data.badgeHistory.slice(0,250);}
+  public getAnnouncements(){return this.data.announcements.slice().sort((a,b)=>b.startsAt-a.startsAt);}
+  public activeAnnouncements(now=Date.now()){return this.getAnnouncements().filter(a=>a.startsAt<=now&&a.endsAt>now).sort((a,b)=>Number(b.emergency)-Number(a.emergency));}
+  public addAnnouncement(value:Omit<Announcement,'id'>){if(this.data.announcements.length>=100)return null;const a={id:generateId('ann'),...value};this.data.announcements.push(a);this.scheduleSave();return a;}
+  public removeAnnouncement(id:string){this.data.announcements=this.data.announcements.filter(a=>a.id!==id);this.scheduleSave();}
+  public clearAnnouncements(){
+    const previous=this.data.announcements;
+    this.data.announcements=[];
+    try{this.flushSync(this.data);}catch(error){this.data.announcements=previous;throw error;}
+    return previous.length;
+  }
+  public appendAdminAudit(entry:AdminAudit){this.data.adminAudit.unshift(entry);this.data.adminAudit=this.data.adminAudit.slice(0,1000);this.scheduleSave();}
+  public getAdminAudit(){return this.data.adminAudit;}
+  public hasManagedAdmin(email:string):boolean{
+    return Object.hasOwn(this.data.managedAdmins,email.trim().toLowerCase());
+  }
+  public getManagedAdmins():ManagedAdminGrant[]{return Object.values(this.data.managedAdmins);}
+  public getAdminAccessHistory():AdminAccessEvent[]{return this.data.adminAccessHistory.slice(0,100);}
+  // Reserve before the asynchronous password check, including concurrent
+  // attempts. Persist the lockout so restarting the service cannot reset it.
+  public reserveAdminPasswordAttempt(keyId:string):{allowed:boolean;retryAfter:number}{
+    const now=Date.now(),windowMs=15*60_000;
+    const previous=this.data.adminPasswordAttempts;
+    let state=previous&&previous.keyId===keyId?previous:null;
+    if(state&&state.lockedUntil>now)return {allowed:false,retryAfter:Math.ceil((state.lockedUntil-now)/1000)};
+    if(!state||now-state.windowStartedAt>=windowMs||state.lockedUntil>0){
+      state={keyId,windowStartedAt:now,attempts:0,lockedUntil:0};
+    }
+    const next={...state,attempts:state.attempts+1};
+    if(next.attempts>=5)next.lockedUntil=now+windowMs;
+    this.data.adminPasswordAttempts=next;
+    try{this.scheduleSave();}catch(error){this.data.adminPasswordAttempts=previous;throw error;}
+    return {allowed:true,retryAfter:0};
+  }
+  public clearAdminPasswordAttempts(keyId:string){
+    const previous=this.data.adminPasswordAttempts;
+    if(previous?.keyId!==keyId)return;
+    this.data.adminPasswordAttempts=null;
+    try{this.scheduleSave();}catch(error){this.data.adminPasswordAttempts=previous;throw error;}
+  }
+
+  public grantAdmin(email:string,by:string):boolean{
+    if(this.hasManagedAdmin(email)||Object.keys(this.data.managedAdmins).length>=100)return false;
+    const at=Date.now();
+    const previousHistory=this.data.adminAccessHistory;
+    this.data.managedAdmins[email]={email,grantedAt:at,grantedBy:by};
+    this.data.adminAccessHistory=[{email,action:'grant' as const,at,by},...previousHistory].slice(0,1000);
+    try{this.scheduleSave();}catch(error){delete this.data.managedAdmins[email];this.data.adminAccessHistory=previousHistory;throw error;}
+    return true;
+  }
+  public revokeAdmin(email:string,by:string):boolean{
+    if(!this.hasManagedAdmin(email))return false;
+    const previous=this.data.managedAdmins[email],previousHistory=this.data.adminAccessHistory;
+    delete this.data.managedAdmins[email];
+    this.data.adminAccessHistory=[{email,action:'revoke' as const,at:Date.now(),by},...previousHistory].slice(0,1000);
+    try{this.scheduleSave();}catch(error){this.data.managedAdmins[email]=previous;this.data.adminAccessHistory=previousHistory;throw error;}
+    return true;
   }
 
   public getConfig(): PlatformConfig {
@@ -403,6 +587,19 @@ class DurableStore {
     return visitor;
   }
 
+  public updateVibeProfile(visitorId:string,avatar:Avatar,interests:Interest[]):StoredVisitor|null {
+    const visitor=this.getVisitor(visitorId);if(!visitor)return null;
+    const previous={avatar:visitor.avatar,interests:visitor.interests};
+    visitor.avatar=avatar;visitor.interests=[...new Set(interests)];
+    try{this.flushSync(this.data);}catch(e){Object.assign(visitor,previous);throw e;}
+    return visitor;
+  }
+  public touchPresence(visitorId:string,force=false){
+    const v=this.getVisitor(visitorId);if(!v)return;
+    if(!force&&Date.now()-Date.parse(v.lastOnlineAt||'1970-01-01')<60000)return;
+    v.lastOnlineAt=new Date().toISOString();this.scheduleSave();
+  }
+
   public touchVisitor(visitorId: string, country?: CountryInfo): StoredVisitor | null {
     const v = this.data.visitors[visitorId];
     if (!v) return null;
@@ -419,7 +616,7 @@ class DurableStore {
     return !!previous && previous===crypto.createHash('sha256').update(Buffer.from(base64Data,'base64')).digest('hex');
   }
 
-  public submitManualVerification(visitorId: string, gender: Gender, mimeType: string, data: string): StoredVisitor | null {
+  public submitManualVerification(visitorId: string, gender: Gender, mimeType: string, data: string, localScreenConsent=false): StoredVisitor | null {
     const v = this.data.visitors[visitorId];
     if (!v || (v.verified && v.verificationStatus!=='reupload_required') || v.verificationStatus === 'pending' || this.isVisitorBanned(visitorId).banned || this.isExactPreviousSelfie(visitorId,data)) return null;
     if (!this.saveVerificationPhoto(visitorId, mimeType, data)) throw new Error('Unable to save verification photo.');
@@ -431,6 +628,9 @@ class DurableStore {
     this.assignRandomName(v);
     v.verified=false; v.verifiedAt=null; v.reuploadKeepsText=false;
     v.verificationStatus = 'pending';
+    v.localScreenConsent=localScreenConsent;
+    v.selfieScreen = localScreenConsent?'pending':undefined;
+    v.assuranceExpiresAt = undefined;
     v.verificationPhotoRetentionConsent = true;
     v.previousSelfieDigest=undefined;
     v.verificationRequestId = generateId('vr');
@@ -523,6 +723,28 @@ class DurableStore {
     }
     return expired;
   }
+  public pendingVerificationJobs() {
+    return Object.values(this.data.visitors).filter(v=>v.verificationStatus==='pending' && v.localScreenConsent===true && v.verificationRequestId && this.hasTextReviewConsent(v.visitorId) && !this.isVisitorBanned(v.visitorId).banned).sort((a,b)=>(a.verificationSubmittedAt||'').localeCompare(b.verificationSubmittedAt||''));
+  }
+
+  public saveSelfieScreen(id:string, requestId:string, result:SelfieScreen) {
+    const v=this.getVisitor(id);
+    if(!v||v.verificationStatus!=='pending'||v.verificationRequestId!==requestId)return false;
+    v.selfieScreen=result;this.flushSync(this.data);return true;
+  }
+
+  public saveAssurance(id:string, requestId:string, expiry:number) {
+    const v=this.getVisitor(id);
+    if(!v||v.verificationStatus!=='pending'||v.verificationRequestId!==requestId||expiry<=Date.now()||this.isVisitorBanned(id).banned)return false;
+    v.assuranceExpiresAt=expiry;this.flushSync(this.data);return true;
+  }
+
+  public approveAutomaticVerification(id:string, requestId:string) {
+    const v=this.getVisitor(id);
+    if (!v || v.verificationStatus!=='pending' || v.verificationRequestId!==requestId || v.verificationHold || !v.localScreenConsent || v.selfieScreen!=='passed' || !v.assuranceExpiresAt || v.assuranceExpiresAt<=Date.now() || !this.hasTextReviewConsent(id) || this.isVisitorBanned(id).banned) return null;
+    return this.reviewManualVerification(id,requestId,'approve','Automatic approval: local selfie screen passed and independent adult/liveness assurance confirmed. Gender self-declared.','system-hybrid',v.displayHandle,v.declaredGender||v.gender||'prefer_not_to_say');
+  }
+
   public getManualVerificationRequests(): ManualVerificationRequest[] {
     return Object.values(this.data.visitors).filter(v => v.verificationRequestId && v.verificationSubmittedAt && v.gender &&
       (v.verificationStatus === 'pending' || v.verificationStatus === 'approved' || v.verificationStatus === 'rejected' || v.verificationStatus === 'reupload_required'))
@@ -530,6 +752,8 @@ class DurableStore {
         visitorId: v.visitorId, requestId: v.verificationRequestId!, displayHandle: v.displayHandle,
         gender: v.gender!, declaredGender: v.declaredGender||v.gender!, country: v.country, status: v.verificationStatus as ManualVerificationRequest['status'],
         submittedAt: v.verificationSubmittedAt!, reviewedAt: v.verificationReviewedAt ?? null,
+        selfieScreen:v.selfieScreen, assuranceConfirmed:v.verificationStatus==='approved'&&v.verificationReviewedBy==='system-hybrid'||!!v.assuranceExpiresAt&&v.assuranceExpiresAt>Date.now(),
+        reviewMethod:v.verificationStatus==='approved'?(v.verificationReviewedBy==='system-hybrid'?'automatic' as const:'manual' as const):undefined,
         reviewReason: v.verificationNote, hasPhoto: this.getVerificationPhotoFile(v.visitorId) !== null,
       }))
       .sort((a,b) => Number(b.status === 'pending') - Number(a.status === 'pending') ||
@@ -537,7 +761,16 @@ class DurableStore {
   }
 
   public getSupportMessages(visitorId: string): AdminSupportMessage[] {
-    return (this.data.supportMessages[visitorId] || []).map(({adminUid:_,...publicMessage}) => publicMessage);
+    return (this.data.supportMessages[visitorId] || []).map(({adminUid:_,messageSessionId:__,...publicMessage}) => publicMessage);
+  }
+
+  public getVisitorSupportMessages(visitorId:string):AdminSupportMessage[]{
+    const session=this.messageSessions.get(visitorId);
+    if(!session)return [];
+    // Untagged legacy messages stay in authorized admin history, not the new inbox.
+    return (this.data.supportMessages[visitorId]||[])
+      .filter(m=>m.messageSessionId===session)
+      .map(({adminUid:_,messageSessionId:__,...message})=>message);
   }
 
   public clearSupportMessages(visitorId:string):number|null {
@@ -565,7 +798,8 @@ class DurableStore {
   private appendSupportMessage(visitorId:string,sender:'admin'|'visitor',text:string,kind:AdminSupportMessage['kind'],adminUid?:string,placement?:NoticePlacement): AdminSupportMessage {
     const message:AdminSupportMessage={id:generateId('sup'),sender,text,kind,...(placement?{placement}:{}),createdAt:new Date().toISOString()};
     const list=this.data.supportMessages[visitorId] || (this.data.supportMessages[visitorId]=[]);
-    list.push({...message,...(adminUid?{adminUid}:{})});
+    const messageSessionId=this.messageSessions.get(visitorId);
+    list.push({...message,...(adminUid?{adminUid}:{}),...(messageSessionId?{messageSessionId}:{})});
     if(list.length>150) list.splice(0,list.length-150);
     return message;
   }
@@ -573,7 +807,7 @@ class DurableStore {
   public addSupportMessage(visitorId:string,sender:'admin'|'visitor',text:string,adminUid?:string,kind:AdminSupportMessage['kind']='message',placement:NoticePlacement='popup'): AdminSupportMessage|null {
     if(!this.getVisitor(visitorId))return null;
     // Visitor reply channel opens only after an admin starts a thread.
-    if(sender==='visitor'&&!this.data.supportMessages[visitorId]?.length&&this.getVisitor(visitorId)?.verificationStatus!=='reupload_required')return null;
+    if(sender==='visitor'&&!this.getVisitorSupportMessages(visitorId).length&&this.getVisitor(visitorId)?.verificationStatus!=='reupload_required')return null;
     const chosen=kind==='warning'?'top':placement;
     const message=this.appendSupportMessage(visitorId,sender,text,sender==='admin'?kind:'message',adminUid,sender==='admin'?chosen:undefined);
     if(sender==='admin')this.appendVisitorNotice(visitorId,{kind:kind==='warning'?'warning':'message',placement:chosen,title:kind==='warning'?'Official Admin warning':'Message from VibeMatch Admin',text,messageId:message.id});
@@ -581,9 +815,9 @@ class DurableStore {
     return message;
   }
 
-  public requestNewSelfie(visitorId:string,reason:string,adminUid:string): StoredVisitor|null {
+  public requestNewSelfie(visitorId:string,reason:string,adminUid:string,expectedRequestId?:string): StoredVisitor|null {
     const v=this.getVisitor(visitorId);
-    if(!v || (!v.verificationRequestId&&!v.verified) || v.verificationStatus==='reupload_required') return null;
+    if(!v || (!v.verificationRequestId&&!v.verified) || v.verificationStatus==='reupload_required' || (expectedRequestId!==undefined && expectedRequestId!==v.verificationRequestId)) return null;
     const prior=this.readVerificationPhoto(visitorId);
     const digest=prior?crypto.createHash('sha256').update(prior.buffer).digest('hex'):undefined;
     this.deleteVerificationPhoto(visitorId);
@@ -591,6 +825,7 @@ class DurableStore {
     v.verificationPhotoExt=null;
     v.verificationPhotoRetentionConsent=false;
     v.verificationStatus='reupload_required';
+    v.selfieScreen=undefined;v.assuranceExpiresAt=undefined;v.localScreenConsent=false;
     v.verificationHold=true;
     v.reuploadKeepsText=false;
     v.verified=false;v.verifiedAt=null;
@@ -1015,6 +1250,7 @@ class DurableStore {
     const sender = this.data.visitors[senderId];
     const msg: FriendMessage = {
       id: generateId('fm'),
+      receipt:'sent',
       friendshipId,
       senderId,
       senderHandle: sender?.displayHandle || 'Friend',
@@ -1035,6 +1271,14 @@ class DurableStore {
     return msg;
   }
 
+  public advanceFriendReceipts(friendshipId:string,recipient:string,ids:string[],stage:'delivered'|'seen'){
+    const f=this.getFriendshipById(friendshipId);
+    if(!f||![f.userA,f.userB].includes(recipient))return [];
+    const messages=this.data.friendMessages[friendshipId]||[];
+    const changed=advanceReceipts(messages,recipient,ids,stage);
+    if(changed.length)this.flushSync(this.data);
+    return changed;
+  }
   public getFriendMessages(friendshipId: string): FriendMessage[] {
     return this.data.friendMessages[friendshipId] || [];
   }
@@ -1128,6 +1372,24 @@ class DurableStore {
     return rec;
   }
 
+  // Reset the report queue, not the independent moderation/restriction records.
+  public clearReports():number {
+    const previous=this.data.reports;
+    const previousRecovery=this.data.removedVisitorRecovery;
+    const recovery={...previousRecovery};
+    // Preserve the existing recovery safety gate for previously reported
+    // identities without retaining report text, cases, or transcripts.
+    for(const report of previous){
+      const id=report.reportedId;
+      if(SAFE_VISITOR_ID.test(id)&&recovery[id]!=='used')recovery[id]='blocked';
+    }
+    this.data.reports=[];
+    this.data.removedVisitorRecovery=recovery;
+    try{this.flushSync(this.data);}
+    catch(error){this.data.reports=previous;this.data.removedVisitorRecovery=previousRecovery;throw error;}
+    return previous.length;
+  }
+
   public getReport(reportId:string){return this.data.reports.find(r=>r.id===reportId)||null;}
   public reportProfile(visitorId:string):ReportVisitorProfile|null {
     const v=this.getVisitor(visitorId);if(!v)return null;
@@ -1141,6 +1403,7 @@ class DurableStore {
     const q=search.trim().toLowerCase();
     const matching=this.data.reports.filter(r=>!!r.archivedAt===archived&&(!q||[r.id,r.reason,r.reportedId,r.reporterId,r.reportedHandle,r.reporterHandle,this.getVisitor(r.reportedId)?.displayHandle,this.getVisitor(r.reporterId)?.displayHandle].some(x=>x?.toLowerCase().includes(q))));
     const pageSize=20;
+    if(!archived)matching.sort((a,b)=>reportPriority(b)-reportPriority(a)||a.createdAt.localeCompare(b.createdAt));
     return {reports:matching.slice((page-1)*pageSize,page*pageSize).map(r=>this.hydrateReport(r)),total:matching.length,page,pageSize};
   }
   public setReportsArchived(ids:string[],archive:boolean,reviewedBy:string):boolean {
@@ -1212,6 +1475,38 @@ class DurableStore {
     return false;
   }
 
+  // Legacy removals are recognized only by successful authenticated delete logs.
+  // Never reopen an identity with retained moderation history or a safety hold.
+  private recoveryBlocked(id:string):boolean {
+    return this.data.removedVisitorRecovery[id]==='blocked' ||
+      this.data.restrictions.some(r=>r.visitorId===id) ||
+      this.data.reports.some(r=>r.reportedId===id);
+  }
+  public authorizeRemovedVisitorRecovery(){
+    const candidates=new Set(Object.keys(this.data.removedVisitorRecovery));
+    for(const a of this.data.adminAudit){
+      const id=a.method==='DELETE'&&a.status===200?a.path.match(/^\/api\/admin\/visitors\/(vm_[a-f0-9]{8,32})$/)?.[1]:null;
+      if(id)candidates.add(id);
+    }
+    let authorized=0,skipped=0,alreadyAllowed=0;
+    for(const id of candidates){
+      if(!SAFE_VISITOR_ID.test(id)||this.getVisitor(id)||this.data.removedVisitorRecovery[id]==='used')continue;
+      if(this.recoveryBlocked(id)){skipped++;continue;}
+      if(this.data.removedVisitorRecovery[id]==='allowed'){alreadyAllowed++;continue;}
+      this.data.removedVisitorRecovery[id]='allowed';authorized++;
+    }
+    this.scheduleSave();return {authorized,skipped,alreadyAllowed};
+  }
+  public canRecoverRemovedVisitor(id:string){
+    return !this.getVisitor(id)&&this.data.removedVisitorRecovery[id]==='allowed'&&!this.recoveryBlocked(id);
+  }
+  public recoverRemovedVisitor(id:string,country:CountryInfo):StoredVisitor|null{
+    if(!this.canRecoverRemovedVisitor(id))return null;
+    this.data.removedVisitorRecovery[id]='used';
+    // Fresh unverified identity and grant consumption are persisted together.
+    return this.createVisitor(country);
+  }
+
   public removeVisitor(visitorId: string): {
     removed: boolean;
     displayHandle: string | null;
@@ -1225,7 +1520,11 @@ class DurableStore {
     // Refuse to report account removal if its image could not be deleted.
     this.deleteVerificationPhoto(visitorId);
     const displayHandle = existing.displayHandle;
-    delete this.data.visitors[visitorId];
+    this.data.removedVisitorRecovery[visitorId]=existing.permanentBan||
+      !!existing.bannedUntil||!!existing.verificationHold||existing.warningCount>0||
+      existing.violationCount>0||this.recoveryBlocked(visitorId)?'blocked':'removed';
+    this.messageSessions.delete(visitorId);
+    delete this.data.visitors[visitorId];delete this.data.manualBadges[visitorId];
     delete this.data.supportMessages[visitorId];
     delete this.data.visitorNotices[visitorId];
     for(const [key,f] of Object.entries(this.data.chatFeedback))if(f.visitorId===visitorId)delete this.data.chatFeedback[key];
@@ -1256,6 +1555,19 @@ class DurableStore {
 
     this.scheduleSave();
     return { removed: true, displayHandle, affectedFriendships };
+  }
+
+  // Public polling never touches verification photos, private report records,
+  // or the full administrator snapshot.
+  public getPublicStats(onlineVisitors:number,spectatorCount:number,activeRooms:number){
+    return {
+      onlineVisitors,spectatorCount,activeRooms,
+      totalMatches:this.data.analytics.totalMatches,
+      totalFriendships:Object.keys(this.data.friendships).length,
+      messagesBlocked:this.data.analytics.totalMessagesBlocked,
+      maintenanceMode:platformClosed(this.data.config),
+      welcomeNotice:this.data.config.welcomeNotice,
+    };
   }
 
   public getAdminSnapshot(
@@ -1358,7 +1670,7 @@ class DurableStore {
       verificationRequests: this.getManualVerificationRequests(),
       appeals: this.data.appeals,
       trustReviews: this.data.trustReviews.slice(0,200),
-      reports: this.data.reports.filter(r=>!r.archivedAt).slice(0,100).map(r=>this.hydrateReport(r)),
+      reports: this.data.reports.filter(r=>!r.archivedAt).sort((a,b)=>reportPriority(b)-reportPriority(a)||a.createdAt.localeCompare(b.createdAt)).slice(0,100).map(r=>this.hydrateReport(r)),
       moderationLogs: this.data.moderationLogs.slice(0, 120),
       restrictions: this.data.restrictions.slice(0, 100),
       customRules: this.data.customRules,

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {adminSyncFailure,retryAfterMs} from '../src/lib/admin-sync.ts';
+import {adminSyncFailure,retryAfterMs,adminSyncDiagnostic} from '../src/lib/admin-sync.ts';
 import {api,ApiError} from '../src/lib/api.ts';
 assert.deepEqual(adminSyncFailure(401,60000),{kind:'denied',delayMs:0});
 assert.deepEqual(adminSyncFailure(403,undefined),{kind:'denied',delayMs:0});
@@ -15,7 +15,7 @@ Date.now=()=>now;
 let adminStatus=429;
 globalThis.fetch=async(url)=>{
   calls++;
-  if(url.startsWith('/api/admin/'))return Response.json(adminStatus===200?{metrics:{}}:{error:'test',retryAfter:30},{status:adminStatus,headers:adminStatus===429?{'Retry-After':'30'}:{}});
+  if(url.startsWith('/api/admin/'))return Response.json(adminStatus===200?{metrics:{},generatedAt:"test",visitors:[],verificationRequests:[]}:{error:'test',retryAfter:30,code:"ADMIN_AUTH_UNAVAILABLE",diagnosticCode:"FIREBASE_LOOKUP_TIMEOUT"},{status:adminStatus,headers:adminStatus===429?{'Retry-After':'30'}:{}});
   return Response.json({onlineVisitors:1});
 };
 try{
@@ -30,5 +30,15 @@ try{
   adminStatus=401;
   await assert.rejects(()=>api.getAdminDashboard('token'),e=>e.status===401);
   assert.equal(calls,4);
+  adminStatus=503;
+  await assert.rejects(()=>api.getAdminSupportThreads('token'),e=>e.status===503&&e.diagnosticCode==='FIREBASE_LOOKUP_TIMEOUT');
+  assert.equal(calls,5);
+  adminStatus=200;
+  await api.getAdminDashboard('token');assert.equal(calls,6);
+  await assert.rejects(()=>api.getAdminSupportThreads('token'),e=>e.status===503&&e.diagnosticCode==='FIREBASE_LOOKUP_TIMEOUT');
+  assert.equal(calls,6);
+  now+=30001;await api.getAdminSupportThreads('token');assert.equal(calls,7);
+  assert.equal(adminSyncDiagnostic(new ApiError('x',503,'ADMIN_AUTH_UNAVAILABLE',30000,'FIREBASE_LOOKUP_TIMEOUT')),'HTTP 503 / FIREBASE_LOOKUP_TIMEOUT');
+  assert.equal(adminSyncDiagnostic(new TypeError('sensitive details')),'BROWSER_NETWORK_ERROR');
 }finally{globalThis.fetch=realFetch;Date.now=realNow;}
 console.log('PASS: admin retry/backoff classification, Retry-After parsing, shared cooldown including photos, public traffic unaffected, recovery and auth denial.');

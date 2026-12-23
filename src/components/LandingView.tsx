@@ -1,158 +1,102 @@
-import { motion } from 'framer-motion';
-import { ArrowRight } from 'lucide-react';
+import {useExperience} from '../lib/experience';
+import {Settings} from 'lucide-react';
+import { ArrowRight, Facebook, Instagram, Mail, MessageCircle, Mic, Video } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import type { PublicStats } from '../lib/api';
 import type { CountryInfo } from '../../shared/types';
+import './LandingView.css';
 
 interface LandingViewProps {
   stats: PublicStats | null;
   country: CountryInfo | null;
   verified: boolean;
   onStartMatching: () => void;
+  sessionStatus?:'loading'|'retrying'|'ready';
+  entryBlocked?:boolean;
+  onSettings?:()=>void;
 }
 
-const RIVER_BG_IMG = '/assets/aistudio/Golden_Sunset_Over_Bangladesh_River_d8905546.png';
+// Fixed positions keep the decorative field stable between renders.
+const sparks = [
+  [53, 29], [61, 17], [73, 9], [89, 12], [96, 26],
+  [59, 58], [84, 28], [91, 43], [82, 63], [72, 76],
+  [65, 85], [96, 70], [54, 74], [87, 82], [78, 48],
+  [45, 67], [99, 50], [90, 93], [68, 41], [82, 15],
+  [99, 8], [75, 59], [57, 91], [95, 88],
+];
 
-const easeOutExpo = [0.16, 1, 0.3, 1] as const;
-
-export function LandingView({ onStartMatching }: LandingViewProps) {
+export function LandingView(props: LandingViewProps) {
+  const {t}=useExperience();
+  return <LandingContent {...props} translate={t}/>;
+}
+export function LandingContent({ onStartMatching,verified,sessionStatus='ready',entryBlocked=false,onSettings,translate:t=(v:string)=>v }: LandingViewProps&{translate?:(v:string)=>string}) {
   return (
-    <main className="relative flex h-dvh w-full flex-col justify-between overflow-hidden bg-[#0a4430] text-white">
-      {/* Full-bleed clean golden sunset Bangladesh river background */}
-      <motion.div
-        aria-hidden="true"
-        initial={{ scale: 1.035 }}
-        animate={{ scale: 1 }}
-        transition={{ duration: 1.6, ease: easeOutExpo }}
-        className="pointer-events-none absolute inset-0 select-none"
-      >
-        <img
-          src={RIVER_BG_IMG}
-          alt=""
-          className="h-full w-full object-cover object-[62%_50%]"
-        />
-      </motion.div>
+    <main className="vm-home">
+      <div className="vm-network" aria-hidden="true">
+        <div className="vm-dot-field vm-dot-field--upper" />
+        <div className="vm-dot-field vm-dot-field--lower" />
+        <div className="vm-network-arc vm-network-arc--one" />
+        <div className="vm-network-arc vm-network-arc--two" />
+        <div className="vm-network-arc vm-network-arc--three" />
+        {sparks.map(([x, y], i) => (
+          <span key={i} className="vm-spark" style={{ left: x + '%', top: y + '%', '--delay': (-i * 0.61) + 's', '--duration': (4 + i % 5) + 's' } as CSSProperties} />
+        ))}
+      </div>
 
-      {/* Light, classy translucent emerald veil on the left so trees and river stay visible */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[linear-gradient(90deg,rgba(7,58,40,0.72)_0%,rgba(9,70,48,0.52)_34%,rgba(11,76,52,0.18)_58%,rgba(11,76,52,0)_76%)]"
-      />
-      {/* Gentle vertical framing scrim for crisp top logo and bottom credit legibility */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[linear-gradient(180deg,rgba(5,42,29,0.34)_0%,rgba(5,42,29,0)_22%,rgba(5,42,29,0)_78%,rgba(5,42,29,0.44)_100%)]"
-      />
-      {/* Balanced readability veil on narrow mobile viewports */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 bg-[#073a28]/45 md:hidden"
-      />
-
-      {/* Top-left brand mark */}
-      <motion.header
-        initial={{ opacity: 0, y: -10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.65, ease: easeOutExpo }}
-        className="relative z-10 px-7 pt-7 sm:px-12 sm:pt-9 lg:px-14 lg:pt-10"
-      >
-        <div className="inline-flex items-center gap-2 select-none drop-shadow-[0_2px_12px_rgba(0,0,0,0.4)]">
-          <span className="font-display text-[23px] font-bold italic tracking-[-0.025em] sm:text-[27px]">
-            <span className="text-white">VibeMatch</span>{' '}
-            <span className="text-[#45de84]">BD</span>
-          </span>
-          <span
-            aria-hidden="true"
-            className="inline-block h-4 w-4 rounded-full bg-[#f0262d] shadow-[0_2px_10px_rgba(240,38,45,0.45)] sm:h-[18px] sm:w-[18px]"
-          />
+      <header className="vm-home-header">
+        <div className="vm-signature">
+          <img src="/assets/brand/vibematch-signature.webp" alt="VibeMatch BD" width={2048} height={682} fetchPriority="high" draggable={false} />
         </div>
-      </motion.header>
+        {onSettings&&<button type="button" onClick={onSettings} aria-label={t('Settings')} className="inline-flex items-center gap-2 rounded-lg border border-[var(--color-line-strong)] bg-[var(--color-surface)] p-2 text-sm text-[var(--color-ink)]"><Settings size={19}/><span className="hidden sm:inline">{t('Settings')}</span></button>}
+      </header>
 
-      {/* Main left-aligned hero content with modern staggered text reveals */}
-      <section
-        aria-label="VibeMatch BD"
-        className="relative z-10 flex max-w-2xl flex-col items-start px-7 sm:px-12 lg:px-14"
-      >
-        <h1 className="text-[clamp(2.4rem,5vw,4.25rem)] leading-[1.06] tracking-[-0.028em]">
-          <span className="block overflow-hidden pb-1">
-            <motion.span
-              initial={{ y: '105%', opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              transition={{ duration: 0.72, delay: 0.08, ease: easeOutExpo }}
-              className="block font-display font-semibold text-white drop-shadow-[0_4px_22px_rgba(0,0,0,0.35)]"
-            >
-              Meet as strangers.
-            </motion.span>
-          </span>
-          <span className="block overflow-hidden pb-2 -mt-1">
-            <motion.span
-              initial={{ y: '105%', opacity: 0 }}
-              animate={{ y: 0, opacity: 1 }}
-              transition={{ duration: 0.78, delay: 0.2, ease: easeOutExpo }}
-              className="block bg-gradient-to-r from-[#fff8e6] via-[#ffe5aa] to-[#f4ca75] bg-clip-text font-serif italic font-semibold text-transparent drop-shadow-[0_6px_22px_rgba(0,0,0,0.38)]"
-            >
-              Stay as friends.
-            </motion.span>
-          </span>
-        </h1>
-
-        <motion.p
-          initial={{ opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.65, delay: 0.36, ease: easeOutExpo }}
-          className="mt-4 max-w-[400px] text-[15px] leading-[1.52] text-white/95 drop-shadow-[0_2px_14px_rgba(0,0,0,0.45)] sm:text-[17px]"
-        >
-          Connect with Bangladeshis worldwide through text, voice and video.
-        </motion.p>
-
-        <motion.div
-          initial={{ opacity: 0, y: 14 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.65, delay: 0.48, ease: easeOutExpo }}
-          className="mt-7"
-        >
-          <button
-            type="button"
-            onClick={onStartMatching}
-            className="group inline-flex items-center justify-center gap-2.5 rounded-2xl border border-white/25 bg-gradient-to-r from-[#16bd5e] to-[#0fa252] px-9 py-4 font-display text-[17px] font-semibold tracking-[0.01em] text-white shadow-[0_14px_34px_-10px_rgba(0,0,0,0.5)] transition-all duration-200 hover:-translate-y-0.5 hover:brightness-105 sm:px-11 sm:text-[18px]"
-          >
-            <span>Start Chatting</span>
-            <ArrowRight className="h-4 w-4 transition-transform duration-200 group-hover:translate-x-1 sm:h-5 sm:w-5" />
+      <section className="vm-hero" aria-label="Welcome to VibeMatch BD">
+        <div className="vm-hero-copy">
+          <h1>{t('Meet as strangers.')}<em>{t('Stay as friends.')}</em></h1>
+          <p className="vm-hero-description">{t('Connect with Bangladeshis worldwide through text, voice and video.')}</p>
+          <button type="button" className="vm-start" disabled={entryBlocked||sessionStatus!=='ready'} onClick={onStartMatching}>
+            <span>{t(sessionStatus==='loading'?'Checking access…':sessionStatus==='retrying'?'Reconnecting…':verified?'Enter Chat':'Get Started')}</span><ArrowRight aria-hidden="true" />
           </button>
-        </motion.div>
+          <ul className="vm-entry-requirements" aria-label="Entry requirements">
+            <li>{t('18+ only')}</li>
+            <li>{t(verified?'Verified access':'Verification required')}</li>
+            <li>{t('No account registration')}</li>
+          </ul>
+        </div>
 
-        <motion.p
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.6, delay: 0.62, ease: easeOutExpo }}
-          className="mt-5 text-[13px] font-medium text-white/95 drop-shadow-[0_2px_10px_rgba(0,0,0,0.5)] sm:text-[15px]"
-        >
-          18+ <span className="mx-1.5 opacity-75">•</span> No registration required
-        </motion.p>
-
-        <motion.p
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.6, delay: 0.72, ease: easeOutExpo }}
-          className="mt-2 font-serif text-[13px] italic text-[#f8eed2]/95 drop-shadow-[0_2px_10px_rgba(0,0,0,0.5)] sm:text-[15px]"
-        >
-          Respectful conversations. No contact sharing.
-        </motion.p>
+        <div className="vm-hero-visual">
+          <div className="vm-orbit-stage" aria-hidden="true">
+            <div className="vm-halo" />
+            <div className="vm-orbit vm-orbit--outer"><span /><span /></div>
+            <div className="vm-orbit vm-orbit--tilt"><span /><span /></div>
+            <div className="vm-orbit vm-orbit--reverse"><span /></div>
+            <div className="vm-hover-shadow" />
+            <div className="vm-floating-mark">
+              <img src="/assets/brand/vibematch-monogram.webp" alt="" width={1254} height={1254} draggable={false} />
+            </div>
+          </div>
+          <ul className="vm-feature-list" aria-label="Platform features">
+            <li><MessageCircle aria-hidden="true" /><span>{t('Text chat')}</span></li>
+            <li><Mic aria-hidden="true" /><span>{t('Voice calls')}</span></li>
+            <li><Video aria-hidden="true" /><span>{t('Video calls')}</span></li>
+          </ul>
+        </div>
       </section>
 
-      {/* Bottom-left developer credit */}
-      <motion.footer
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
-        transition={{ duration: 0.7, delay: 0.8, ease: easeOutExpo }}
-        className="relative z-10 px-7 pb-6 sm:px-12 sm:pb-8 lg:px-14 lg:pb-9"
-      >
-        <p className="text-[13px] text-white/90 drop-shadow-[0_2px_10px_rgba(0,0,0,0.55)] sm:text-[14px]">
-          <span>Developed By </span>
-          <span className="font-serif italic font-semibold text-[#fff3d2]">
-            Pranto Sarder
-          </span>
-        </p>
-      </motion.footer>
+      <footer className="vm-home-footer">
+        <div className="vm-social-links">
+          <a href="https://www.instagram.com/teamvibex52/" target="_blank" rel="noopener noreferrer" aria-label="Team VibeX 52 on Instagram (opens in a new tab)">
+            <Instagram aria-hidden="true" /><span>@teamvibex52</span>
+          </a>
+          <a href="https://www.facebook.com/TeamVibeX52" target="_blank" rel="noopener noreferrer" aria-label="Team VibeX 52 on Facebook (opens in a new tab)">
+            <Facebook aria-hidden="true" /><span>TeamVibeX52</span>
+          </a>
+          <a className="vm-enquiry" href="mailto:teamvibex52@gmail.com">
+            <Mail aria-hidden="true" /><span><span className="vm-contact-label">{t('For any enquiries, contact:')}</span> teamvibex52@gmail.com</span>
+          </a>
+        </div>
+        <p className="vm-powered">{t('Powered by')} <strong>Team VibeX 52</strong></p>
+      </footer>
     </main>
   );
 }

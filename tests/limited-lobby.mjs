@@ -1,0 +1,17 @@
+import assert from 'node:assert/strict';
+import {LimitedLobby,LOBBY_TTL} from '../server/limited-lobby.ts';
+const lobby=new LimitedLobby();
+assert.equal(lobby.append('a','not-a-phrase',0),false);
+assert.equal(lobby.append('a','hello',0),true);
+assert.equal(lobby.append('a','hello',7999),false);
+assert.equal(lobby.append('a','nice',8000),true);
+const a=lobby.snapshot('a',8001),b=lobby.snapshot('b',8001);
+assert.equal(a.messages.every(m=>m.mine),true);
+assert.equal(b.messages.every(m=>!m.mine),true);
+for(const m of a.messages)assert.deepEqual(Object.keys(m).sort(),['id','mine','phraseId']);
+assert.equal(lobby.snapshot('b',LOBBY_TTL).messages.length,1);
+assert.equal(lobby.snapshot('b',LOBBY_TTL+8000).messages.length,0);
+for(let i=0;i<50;i++)assert.equal(lobby.append('guest'+i,'hello',LOBBY_TTL+9000),true);
+assert.equal(lobby.snapshot(undefined,LOBBY_TTL+9000).messages.length,40);
+lobby.clear();assert.equal(lobby.snapshot().messages.length,0);
+console.log('PASS: lobby message allowlist, cooldown, anonymous projection, expiry and bounded capacity.');

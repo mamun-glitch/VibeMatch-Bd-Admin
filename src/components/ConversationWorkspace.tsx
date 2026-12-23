@@ -1,3 +1,9 @@
+import {useExperience} from '../lib/experience';
+import {VibeAvatar,InterestChips,ReceiptLabel} from './VibePreferences';
+import type {Avatar,Interest} from '../../shared/experience';
+import {VibePlayPanel} from './VibePlayPanel';
+import {VibeWatchPanel} from './VibeWatchPanel';
+import {BadgeList} from './BadgeList';
 import { genderLabel } from '../../shared/types';
 import {
   Ban,
@@ -28,6 +34,8 @@ import { ReportModal } from './ReportModal';
 import { TrustPointsGuide } from './TrustPointsGuide';
 
 export interface ActivePeer {
+  avatar?:Avatar; interests?:Interest[]; trustScore?:number; sharedInterests?:Interest[];
+  badges?:import("../../shared/control").PublicBadge[];
   visitorId: string;
   displayHandle: string;
   gender: Gender;
@@ -82,6 +90,7 @@ interface ConversationWorkspaceProps {
   onAddFriend: () => void;
   onSendSignal: (type: 'rtc:offer' | 'rtc:answer' | 'rtc:ice-candidate', payload: unknown, roomId?: string) => void;
   onOpenFriends: () => void;
+  onEditProfile?:()=>void;
 }
 
 function formatDuration(sec: number): string {
@@ -91,6 +100,7 @@ function formatDuration(sec: number): string {
 }
 
 export function ConversationWorkspace(props: ConversationWorkspaceProps) {
+  const {t}=useExperience();
   const {
     profile,
     wsConnected,
@@ -134,6 +144,11 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastTypingRef=useRef(0);
+  useEffect(()=>{
+    setDraft('');lastTypingRef.current=0;
+    return()=>{if(typingTimerRef.current)clearTimeout(typingTimerRef.current);};
+  },[roomId]);
 
   const isCallActive = matchStatus === 'matched' && Boolean(activeRoomCall) && Boolean(roomId);
   const activeCallMode: 'voice' | 'video' = activeRoomCall?.mode || (selectedMode === 'video' ? 'video' : 'voice');
@@ -179,13 +194,13 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
     if (!cleaned || matchStatus !== 'matched') return;
     onSendMessage(cleaned);
     setDraft('');
-    onTyping(false);
+    onTyping(false);lastTypingRef.current=0;if(typingTimerRef.current)clearTimeout(typingTimerRef.current);
   };
 
   const handleDraftChange = (val: string) => {
     setDraft(val);
     if (matchStatus !== 'matched') return;
-    onTyping(true);
+    if(Date.now()-lastTypingRef.current>850){onTyping(Boolean(val.trim()));lastTypingRef.current=Date.now();}
     if (typingTimerRef.current) clearTimeout(typingTimerRef.current);
     typingTimerRef.current = setTimeout(() => onTyping(false), 1200);
   };
@@ -209,12 +224,12 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
       <div className="mb-5 flex flex-wrap items-center justify-between gap-4 border-b border-[var(--color-line)] pb-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
           <span className="font-display font-semibold text-[var(--color-ink)]">
-            {profile.displayHandle}
+            <button type="button" onClick={props.onEditProfile} className="inline-flex items-center gap-2 text-left"><VibeAvatar avatar={profile.avatar}/>{profile.displayHandle} <BadgeList badges={profile.badges}/></button>
           </span>
           <span className={`text-xs ${profile.verified?'text-[var(--color-brand)]':'text-[var(--color-warn)]'}`}>{profile.verified?`Verified · Trust ${profile.trustScore}/100`:'Waiting for admin approval'}</span>
           {profile.verified&&<TrustPointsGuide score={profile.trustScore}/>}
           <span className="text-[var(--color-ink-muted)]" aria-hidden="true">·</span>
-          <span className="text-[var(--color-ink-secondary)] capitalize">{genderLabel(profile.gender)}</span>
+          <span className="text-[var(--color-ink-secondary)] capitalize">{t(genderLabel(profile.gender))}</span>
           <span className="text-[var(--color-ink-muted)]" aria-hidden="true">·</span>
           
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--color-ink-muted)] tabular-nums">
@@ -226,6 +241,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
           </span>
         </div>
 
+        {profile.verified&&<div className="w-full flex flex-wrap items-center gap-2 text-xs"><span className="font-semibold text-[var(--color-brand)]">{t('Smart matching')}</span><InterestChips interests={profile.interests}/><button type="button" onClick={props.onEditProfile} className="underline text-[var(--color-ink-secondary)]">{t('Edit profile')}</button></div>}
         {/* Mode segmented control */}
         <div className="flex items-center gap-1 rounded-lg bg-[var(--color-surface-muted)] p-1">
           {([
@@ -243,7 +259,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
               }`}
             >
               <m.icon className="h-3.5 w-3.5" />
-              <span>{m.label}</span>
+              <span>{t(m.label)}</span>
             </button>
           ))}
         </div>
@@ -257,7 +273,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
             <>
               <Loader2 className="h-8 w-8 animate-spin text-[var(--color-brand)]" />
               <h2 className="mt-5 font-display text-2xl font-bold text-[var(--color-ink)]">
-                {profile.verified?'Finding a verified stranger…':'Waiting for admin approval…'}
+                {t(profile.verified?'Finding a verified stranger…':'Waiting for admin approval…')}
               </h2>
               <p className="mt-2 max-w-md text-sm text-[var(--color-ink-secondary)]">
                 Matching you in <strong>{selectedMode}</strong> mode with {profile.verified?'another verified member.':'verified members only.'}
@@ -287,14 +303,14 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                 onClick={onCancelQueue}
                 className="mt-7 rounded-lg border border-[var(--color-line-strong)] px-5 py-2.5 text-sm font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-muted)]"
               >
-                Cancel Search
+                {t("Cancel Search")}
               </button>
             </>
           ) : (
             <>
               <ShieldCheck className="h-9 w-9 text-[var(--color-brand)]" />
               <h2 className="mt-5 font-display text-2xl font-bold text-[var(--color-ink)]">
-                {matchStatus === 'ended' ? 'Conversation ended' : 'Ready to match'}
+                {t(matchStatus === 'ended' ? 'Conversation ended' : 'Ready to match')}
               </h2>
               <p className="mt-2 max-w-md text-sm leading-relaxed text-[var(--color-ink-secondary)]">
                 {matchStatus === 'ended'
@@ -326,14 +342,14 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                   }}
                   className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-brand)] px-6 py-3 text-sm font-semibold text-white hover:bg-[var(--color-brand-hover)] transition-colors"
                 >
-                  <span>{matchStatus === 'ended' ? 'Find Next Stranger' : `Start ${selectedMode.charAt(0).toUpperCase() + selectedMode.slice(1)} Match`}</span>
+                  <span>{t(matchStatus === 'ended' ? 'Find Next Stranger' : 'Start Text Match')}</span>
                 </button>
                 {profile.verified && <button
                   type="button"
                   onClick={onOpenFriends}
                   className="rounded-lg border border-[var(--color-line-strong)] px-5 py-3 text-sm font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-muted)]"
                 >
-                  Friends Dashboard
+                  {t("Friends Dashboard")}
                 </button>}
               </div>
             </>
@@ -342,19 +358,22 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
       )}
 
       {/* Active matched conversation */}
+
       {matchStatus === 'matched' && peer && (
         <div className="overflow-hidden rounded-2xl border border-[var(--color-line)] bg-[var(--color-surface)]">
           {/* Match header */}
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[var(--color-line)] px-5 py-3.5">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="font-display text-base font-bold text-[var(--color-ink)]">
-                {peer.displayHandle}
+                <VibeAvatar avatar={peer.avatar}/> {peer.displayHandle} <BadgeList badges={peer.badges}/>
               </span>
               <span className="text-[var(--color-ink-muted)]" aria-hidden="true">·</span>
-              <span className="text-sm text-[var(--color-ink-secondary)] capitalize">{genderLabel(peer.gender)}</span>
+              <span className="text-sm text-[var(--color-ink-secondary)] capitalize">{t(genderLabel(peer.gender))}</span>
               <span className="text-[var(--color-ink-muted)]" aria-hidden="true">·</span>
               
               <span className={`text-xs font-medium ${peer.verified?'text-[var(--color-brand)]':'text-[var(--color-warn)]'}`}>{peer.verified?'Verified':'Pending review'}</span>
+              {typeof peer.trustScore==='number'&&<span className="text-xs text-[var(--color-brand)]">{t('Trust score')} {peer.trustScore}/100</span>}
+              <div className="w-full"><InterestChips interests={peer.interests}/>{!!peer.sharedInterests?.length&&<div className="mt-1 text-xs text-[var(--color-brand)]">{t('Shared interests')}<InterestChips interests={peer.sharedInterests}/></div>}</div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
@@ -366,7 +385,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-[var(--color-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-muted)] whitespace-nowrap shrink-0 disabled:opacity-40"
                   >
                     <Phone className="h-3.5 w-3.5" />
-                    <span>Audio Call</span>
+                    <span>{t("Audio Call")}</span>
                   </button>
                   <button
                     type="button"
@@ -374,7 +393,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                     className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line-strong)] bg-[var(--color-canvas)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:bg-[var(--color-surface-muted)] whitespace-nowrap shrink-0 disabled:opacity-40"
                   >
                     <Video className="h-3.5 w-3.5" />
-                    <span>Video Call</span>
+                    <span>{t('Video Call')}</span>
                   </button>
                 </>
               )}
@@ -385,7 +404,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-brand-soft)] px-3 py-1.5 text-xs font-semibold text-[var(--color-brand)] whitespace-nowrap shrink-0"
                 >
                   <UserCheck className="h-3.5 w-3.5" />
-                  <span>Friends</span>
+                  <span>{t('Chat with friend')}</span>
                 </button>
               ) : (
                 <button
@@ -400,11 +419,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                 >
                   <UserPlus className="h-3.5 w-3.5" />
                   <span>
-                    {friendStatus === 'sent'
-                      ? 'Friend Request Sent'
-                      : friendStatus === 'received'
-                        ? 'Accept Mutual Friend'
-                        : 'Add Friend'}
+                    {t(friendStatus === 'sent' ? 'Friend Request Sent' : friendStatus === 'received' ? 'Accept Mutual Friend' : 'Add Friend')}
                   </span>
                 </button>
               ))}
@@ -415,7 +430,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink-secondary)] hover:bg-[var(--color-surface-muted)] whitespace-nowrap shrink-0"
               >
                 <Flag className="h-3.5 w-3.5" />
-                <span>Report</span>
+                <span>{t('Report')}</span>
               </button>
 
               <button
@@ -424,7 +439,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-danger)]/25 px-3 py-1.5 text-xs font-medium text-[var(--color-danger)] hover:bg-[var(--color-danger-soft)] whitespace-nowrap shrink-0"
               >
                 <Ban className="h-3.5 w-3.5" />
-                <span>Block</span>
+                <span>{t('Block')}</span>
               </button>
 
               <button
@@ -445,12 +460,14 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                 className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-line)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink-secondary)] hover:text-[var(--color-danger)] whitespace-nowrap shrink-0"
               >
                 <PhoneOff className="h-3.5 w-3.5" />
-                <span>Disconnect</span>
+                <span>{t('Disconnect')}</span>
               </button>
             </div>
           </div>
 
-          <CallApprovalPanel {...callApproval}/>
+          {roomId&&<VibePlayPanel key={roomId} context={{roomId}}/>}
+          {roomId&&<VibeWatchPanel key={"watch:"+roomId} context={{roomId}}/>}
+                <CallApprovalPanel {...callApproval}/>
           {incomingRoomCall && !isCallActive && onRoomCallAction && (
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--color-brand)]/35 bg-[var(--color-brand-soft)] px-5 py-3">
               <p className="text-sm text-[var(--color-ink)]">
@@ -621,7 +638,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                       className="inline-flex items-center gap-2 rounded-lg bg-red-600 px-4 py-2 text-xs font-medium text-white hover:bg-red-700"
                     >
                       <PhoneOff className="h-4 w-4" />
-                      <span>End Call</span>
+                      <span>{t('End Call')}</span>
                     </button>
                   )}
                 </div>
@@ -649,7 +666,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                         {m.text}
                       </div>
                       <span className="mt-1 px-1 font-mono text-[10px] text-[var(--color-ink-muted)] tabular-nums">
-                        {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        {new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} {mine&&<ReceiptLabel receipt={m.receipt}/>}
                       </span>
                     </div>
                   );
@@ -671,7 +688,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                 ))}
 
                 {peerTyping && (
-                  <p className="text-xs italic text-[var(--color-ink-muted)]">{peer.displayHandle} is typing…</p>
+                  <p className="text-xs italic text-[var(--color-ink-muted)]">{peer.displayHandle} {t('is typing…')}</p>
                 )}
               </div>
 
@@ -681,13 +698,13 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                   value={draft}
                   onChange={(e) => handleDraftChange(e.target.value)}
                   maxLength={1000}
-                  placeholder="Write a respectful message…"
+                  placeholder={t('Write a respectful message…')}
                   className="flex-1 rounded-lg border border-[var(--color-line-strong)] bg-[var(--color-canvas)] px-3.5 py-2.5 text-sm text-[var(--color-ink)] placeholder:text-[var(--color-ink-muted)]"
                 />
                 <button
                   type="submit"
                   disabled={!draft.trim()}
-                  aria-label="Send message"
+                  aria-label={t('Send message')}
                   className="inline-flex h-10 w-10 items-center justify-center rounded-lg bg-[var(--color-brand)] text-white hover:bg-[var(--color-brand-hover)] disabled:opacity-40 transition-colors"
                 >
                   <Send className="h-4 w-4" />

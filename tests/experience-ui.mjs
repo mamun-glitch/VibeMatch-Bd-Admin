@@ -1,0 +1,32 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,writeFileSync,readFileSync} from 'node:fs';
+import {dirname,join} from 'node:path';
+import {fileURLToPath,pathToFileURL} from 'node:url';
+import {build} from 'esbuild';
+import {renderToStaticMarkup} from 'react-dom/server';
+import {createElement} from 'react';
+const root=dirname(dirname(fileURLToPath(import.meta.url)));
+const temp=mkdtempSync(join(root,'.experience-ui-'));
+const oldStorage=globalThis.localStorage;
+try{
+ const out=join(temp,'ui.mjs'), entry=join(temp,'entry.ts');
+ writeFileSync(entry,`export {ExperienceProvider} from '../src/lib/experience';export {LandingView} from '../src/components/LandingView';export {VibePreferences,ReceiptLabel} from '../src/components/VibePreferences';export {FriendsDashboard} from '../src/components/FriendsDashboard';`);
+ await build({absWorkingDir:root,entryPoints:[entry],bundle:true,platform:'node',format:'esm',packages:'external',loader:{'.css':'empty'},jsx:'automatic',outfile:out});
+ const {ExperienceProvider,LandingView,VibePreferences,ReceiptLabel,FriendsDashboard}=await import(pathToFileURL(out).href);
+ const noop=()=>{};
+ const profile={visitorId:'self',displayHandle:'Test Visitor',verified:true,verificationStatus:'approved',trustScore:50,banned:false,avatar:'fox',interests:['gaming'],badges:[]};
+ globalThis.localStorage={getItem:()=>JSON.stringify({language:'bn',theme:'light',sound:true})};
+ const render=(C,props)=>renderToStaticMarkup(createElement(ExperienceProvider,null,createElement(C,props)));
+ const home=render(LandingView,{verified:false,onSettings:noop,onStartMatching:noop,stats:null,country:null});
+ assert.match(home,/অপরিচিত হিসেবে পরিচয়/);assert.match(home,/শুরু করুন/);assert.match(home,/সেটিংস/);
+ const settings=render(VibePreferences,{externalOpen:true,profileOpen:true,profile,onUpdate:noop,onClose:noop});
+ assert.match(settings,/বাংলা/);assert.match(settings,/লাইট/);assert.match(settings,/সাউন্ড ইফেক্ট/);assert.match(settings,/Test Visitor/);
+ assert.match(render(ReceiptLabel,{receipt:'seen'}),/দেখেছে/);
+ globalThis.localStorage={getItem:()=>JSON.stringify({language:'en',theme:'dark',sound:false})};
+ assert.match(render(LandingView,{verified:false,onSettings:noop,onStartMatching:noop,stats:null,country:null}),/Meet as strangers/);
+ const f={friendshipId:'f',visitorId:'peer',displayHandle:'Other Visitor',gender:'prefer_not_to_say',online:false,lastSeenAt:'2026-12-23T14:00:00Z',avatar:'panda',interests:['music'],trustScore:60};
+ const friends=render(FriendsDashboard,{profile,friends:[f],wsConnected:true,selectedId:'f',onSelectFriend:noop,unreadFriends:{},sendErrors:{},typing:{f:true},messagesByFriendship:{f:[{id:'msg',friendshipId:'f',senderId:'self',createdAt:'2026-12-23T14:00:00Z',receipt:'seen',text:'Hello'}]},blockedNoticesByFriendship:{},incomingCall:null,activeCall:null,signalHandlerRef:{current:null},onLoadMessages:noop,onSendFriendMessage:()=>true,onStartMatching:noop,onFriendRemoved:noop,onCallAction:noop,onSendSignal:noop});
+ assert.match(friends,/Last seen/);assert.match(friends,/Seen/);assert.match(friends,/Music/);assert.match(friends,/🐼/);assert.match(friends,/Trust score/);
+ const css=readFileSync(join(root,'src/index.css'),'utf8');assert.match(css,/html\[data-vibe-theme="light"\]/);assert.match(css,/--color-canvas:#f4f8f6/);
+ console.log('PASS: Bangla/English rendering, settings/preferences controls, profile avatar/interests/trust, last seen and receipt labels, light theme tokens.');
+}finally{globalThis.localStorage=oldStorage;rmSync(temp,{recursive:true,force:true});}

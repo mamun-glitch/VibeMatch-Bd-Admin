@@ -1,0 +1,22 @@
+.vw-wrap{padding:8px 12px;border-bottom:1px solid #284039;color:#e7f7ed;min-width:0}
+.vw-trigger{width:100%;display:flex;align-items:center;gap:9px;padding:10px 12px;border:1px solid #79514b;border-radius:10px;background:linear-gradient(115deg,#30241f,#17231e);color:#ffe9e4;font-size:13px;font-weight:700;text-align:left}
+.vw-trigger>svg:first-child{color:#ff8275;flex:none}.vw-sub{font-size:11px;font-weight:400;color:#c7b5ad;margin-left:auto}
+.vw-panel{margin-top:9px;padding:12px;border:1px solid #354e40;border-radius:12px;background:radial-gradient(ellipse at 50% 0%,#21372e,#0b1612 80%);display:grid;gap:12px;min-width:0}
+.vw-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;font-weight:700}.vw-head img{width:min(58%,175px);height:auto;border-radius:6px}
+.vw-form{display:grid;gap:8px;font-size:12px}.vw-form label{font-weight:650}.vw-form input{width:100%;min-width:0;box-sizing:border-box;background:#0e1a15;border:1px solid #426650;border-radius:8px;padding:10px;color:#f0fff4;font-size:14px}
+.vw-form button,.vw-actions button,.vw-session-head button,.vw-alert button{display:inline-flex;align-items:center;justify-content:center;gap:6px;background:#163829;border:1px solid #477b5d;color:#e6ffed;border-radius:8px;font-weight:600;font-size:12px;padding:9px;min-height:36px}
+.vw-wrap button:disabled{opacity:.5;cursor:not-allowed}.vw-wrap button:not(:disabled):hover{filter:brightness(1.2)}
+.vw-muted{font-size:11px;color:#b1c6b8;line-height:1.5;overflow-wrap:anywhere}.vw-muted a{text-decoration:underline;color:#b8e7cc}
+.vw-invitation{border:1px solid #597d64;border-radius:10px;background:#172f24;padding:10px;display:grid;gap:8px;font-size:13px}
+.vw-actions{display:flex;flex-wrap:wrap;gap:7px}.vw-actions button{flex:1 1 auto}
+.vw-session-head,.vw-timing{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px}.vw-session-head button{padding:5px 10px;min-height:32px}
+.vw-player-section{display:grid;gap:9px;min-width:0}
+.vw-player{width:min(100%,640px);min-width:200px;min-height:200px;aspect-ratio:16/9;position:relative;background:#000;border-radius:8px;overflow:hidden;margin:0 auto}
+.vw-player iframe{display:block;position:absolute;inset:0;width:100%;height:100%;border:none}
+.vw-timing{font-variant-numeric:tabular-nums;font-size:11px;color:#bed5c4;flex-wrap:wrap}
+.vw-alert{font-size:12px;line-height:1.5;color:#ffe0c1;background:#3e2a1d;border:1px solid #8a6640;border-radius:8px;padding:9px}.vw-alert button{margin-top:5px}
+
+.vw-seek{display:grid;grid-template-columns:1fr auto;gap:5px 8px;align-items:center;color:#c2e4cd;font-size:11px;font-variant-numeric:tabular-nums}
+.vw-seek input{grid-column:1/-1;grid-row:2;width:100%;min-width:0;accent-color:#67dc92;cursor:pointer;min-height:26px;margin:0}
+.vw-seek span:last-child{grid-column:2;grid-row:1}
+.vw-seek input:disabled{opacity:.5;cursor:not-allowed}

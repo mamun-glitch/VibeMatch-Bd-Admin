@@ -1,0 +1,31 @@
+.vm-ad-media-rail{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x proximity;padding:4px 0 2px;min-width:0}
+.vm-ad-card{display:flex;align-items:stretch;gap:10px;flex:1 0 min(100%,360px);max-width:560px;scroll-snap-align:start;background:linear-gradient(120deg,#193a2b,#11271e);border:1px solid #458f61;border-radius:9px;padding:8px;min-width:0;color:#f2fff6}
+.vm-ad-visual{display:block;width:38%;max-width:190px;min-width:92px;max-height:132px;object-fit:contain;border-radius:6px;background:#080f0b;align-self:center}
+.vm-ad-copy{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;flex:1;font-size:12px;overflow-wrap:anywhere;line-height:1.35}
+.vm-ad-tag{font-size:9px;letter-spacing:.06em;font-weight:750;color:#9ef1b7}
+.vm-ad-copy strong{font-size:14px;font-weight:750;color:#e4ffeb}.vm-ad-copy p{color:#c6e4cf;margin:0}
+.vm-ad-cta{display:inline-flex;align-items:center;gap:6px;border-radius:6px;background:#237b46;color:#fff;padding:6px 9px;font-size:11px;font-weight:650;margin-top:2px;text-decoration:none}
+.vm-ad-cta:hover{background:#2b9657}
+.vm-ad-youtube-launch{display:flex;align-items:center;justify-content:center;gap:8px;padding:10px;min-width:115px;width:42%;border:1px solid #417b55;border-radius:8px;background:#0b1b13;text-align:left;color:#e2f9e9;font-size:12px;flex:none}
+.vm-ad-youtube-launch small{display:block;color:#adc7b7;font-size:10px}.vm-ad-youtube-launch>svg:first-child{color:#ff7777;flex:none}.vm-ad-youtube-launch>svg:last-child{flex:none}
+.vm-ad-youtube{min-width:200px;min-height:200px;width:100%;aspect-ratio:16/9;border:0;border-radius:6px;background:#000}
+.vm-ad-card:has(.vm-ad-youtube){flex-direction:column}
+@media(max-width:480px){.vm-ad-card{gap:7px;padding:6px;max-width:100%}.vm-ad-copy strong{font-size:12px}.vm-ad-copy p{font-size:11px}.vm-ad-visual{max-height:100px}.vm-ad-youtube-launch{width:40%;padding:6px}.vm-ad-youtube-launch>svg:last-child{display:none}}
+
+/* Video campaigns have their own responsive, visible countdown and player. */
+.vm-video-ad{display:flex;flex-direction:column;gap:8px;width:min(100%,560px);margin:5px auto;padding:9px;border:1px solid #458f61;border-radius:10px;background:#101f18;color:#e7ffed;box-shadow:0 5px 18px #0003;min-width:0}
+.vm-ad-player-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;text-align:left}
+.vm-ad-player-heading>div{display:flex;flex-direction:column;min-width:0;overflow-wrap:anywhere}
+.vm-ad-player-heading strong{font-size:13px}
+.vm-ad-sound{display:inline-flex;align-items:center;justify-content:center;gap:6px;border-radius:7px;border:1px solid #609575;padding:6px 10px;color:#e7ffed;background:#183b28;font-size:12px;font-weight:650;cursor:pointer}
+.vm-ad-countdown{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:8px;border-radius:7px;padding:15px 10px;background:linear-gradient(110deg,#122b1d,#0e1913);color:#e3ffe9;font-size:14px;font-weight:600}
+.vm-ad-countdown strong{color:#8dfbb1;font-size:20px;font-variant-numeric:tabular-nums}
+.vm-ad-countdown-track{flex-basis:100%;height:4px;border-radius:99px;background:#264936;overflow:hidden}
+.vm-ad-countdown-track>div{height:100%;background:#61e59a;transition:width .2s ease}
+.vm-ad-player{display:block;width:100%;max-height:min(34dvh,300px);aspect-ratio:16/9;object-fit:contain;background:#000;border-radius:7px}
+.vm-ad-youtube-slot{width:100%;min-height:200px;aspect-ratio:16/9;max-height:300px;background:#000;border-radius:7px;overflow:hidden}
+.vm-ad-youtube-slot .vm-ad-youtube{display:block;width:100%;height:100%;border:0}
+.vm-ad-help{margin:0;font-size:12px;color:#ffdca8}
+.vm-video-ad .vm-ad-cta{align-self:flex-start}
+@media(max-width:480px){.vm-video-ad{padding:6px;gap:5px}.vm-ad-countdown{padding:9px;font-size:12px}.vm-ad-youtube-slot{max-height:220px}.vm-ad-player-heading strong{font-size:12px}}
+@media(prefers-reduced-motion:reduce){.vm-ad-countdown-track>div{transition:none}}
