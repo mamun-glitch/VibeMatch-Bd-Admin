@@ -1,12 +1,13 @@
 import type { VisitorNotice } from '../../shared/types';
 
 export const POPUP_LIFETIME_MS=5000;
-// Every non-warning notice is transient. Safety warnings remain manually
-// acknowledged, including warnings that happen to use popup placement.
-export const shouldAutoDismiss=(notice:VisitorNotice)=>notice.kind!=='warning';
+// Every non-warning, non-reward notice is transient. Safety warnings remain
+// manually acknowledged, including warnings that happen to use popup placement.
+export const shouldAutoDismiss=(notice:VisitorNotice)=>notice.kind!=='warning'&&notice.kind!=='reward';
 export function selectVisibleNotices(items:VisitorNotice[]){
-  const top=items.find(n=>n.kind==='warning')||items.find(n=>n.placement==='top');
-  const popup=items.find(n=>n.placement==='popup'&&shouldAutoDismiss(n));
+  const visible=items.filter(n=>n.kind!=='reward');
+  const top=visible.find(n=>n.kind==='warning')||visible.find(n=>n.placement==='top');
+  const popup=visible.find(n=>n.placement==='popup'&&shouldAutoDismiss(n));
   return {top,popup};
 }
 export function startPopupTimer(id:string,onDismiss:(id:string)=>void){

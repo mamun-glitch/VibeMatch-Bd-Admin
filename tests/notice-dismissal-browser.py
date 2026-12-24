@@ -7,9 +7,11 @@ root=Path(__file__).resolve().parents[1]
 notice_id='notice_browser_top'
 popup_id='notice_browser_popup'
 warning_id='notice_browser_warning'
+reward_id='notice_browser_reward'
 base_notices=[
     {'id':notice_id,'kind':'message','placement':'top','title':'Desktop admin message','text':'Top notification','createdAt':'2026-12-24T00:00:00.000Z'},
     {'id':popup_id,'kind':'message','placement':'popup','title':'Desktop popup message','text':'Popup notification','createdAt':'2026-12-24T00:00:00.000Z'},
+    {'id':reward_id,'kind':'reward','placement':'top','title':'Positive feedback reward','text':'Reward notification','delta':3,'score':53,'createdAt':'2026-12-24T00:00:00.000Z'},
 ]
 notices=list(base_notices)
 warning_notice={'id':warning_id,'kind':'warning','placement':'top','title':'Safety warning','text':'Manual acknowledgment required','createdAt':'2026-12-24T00:00:00.000Z'}
@@ -45,8 +47,10 @@ def run_viewport(browser,width,height,is_mobile):
     assert 'immutable' in asset_response.headers['cache-control']
     top=page.locator(f'[data-display-id="{notice_id}"]')
     popup=page.locator(f'[data-display-id="{popup_id}"]')
+    reward=page.locator(f'[data-display-id="{reward_id}"]')
     top.wait_for(state='visible')
     popup.wait_for(state='visible')
+    assert reward.count()==0
     page.evaluate("""()=>{
       const overlay=document.createElement('div');
       overlay.id='desktop-stack-overlay';

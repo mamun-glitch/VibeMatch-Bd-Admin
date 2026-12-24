@@ -9,16 +9,16 @@ const name={...top,id:'notice-name',kind:'name',title:'Your nickname has been up
 const reward={...top,id:'notice-reward1',kind:'reward',title:'Positive feedback reward',delta:3,score:53};
 const secondReward={...reward,id:'notice-reward2',title:'10-minute conversation reward',delta:10,score:63};
 const bottomReward={...reward,id:'notice-reward3',placement:'popup'};
-assert.equal(shouldAutoDismiss(reward),true);
+assert.equal(shouldAutoDismiss(reward),false);
 const badgeReward={...reward,id:'notice-badge1',badgeReward:{name:'Helpful',expiresAt:null},title:'New badge unlocked!'};
-assert.equal(shouldAutoDismiss(badgeReward),true);
-assert.deepEqual(selectVisibleNotices([badgeReward]),{top:badgeReward,popup:undefined});
-assert.equal(shouldAutoDismiss(secondReward),true);
-assert.equal(shouldAutoDismiss(bottomReward),true);
-assert.deepEqual(selectVisibleNotices([reward,popup]),{top:reward,popup});
-assert.deepEqual(selectVisibleNotices([reward,secondReward]),{top:reward,popup:undefined});
-assert.deepEqual(selectVisibleNotices([warning,reward,bottomReward]),{top:warning,popup:bottomReward});
-assert.deepEqual(selectVisibleNotices([reward]),{top:reward,popup:undefined});
+assert.equal(shouldAutoDismiss(badgeReward),false);
+assert.deepEqual(selectVisibleNotices([badgeReward]),{top:undefined,popup:undefined});
+assert.equal(shouldAutoDismiss(secondReward),false);
+assert.equal(shouldAutoDismiss(bottomReward),false);
+assert.deepEqual(selectVisibleNotices([reward,popup]),{top:undefined,popup});
+assert.deepEqual(selectVisibleNotices([reward,secondReward]),{top:undefined,popup:undefined});
+assert.deepEqual(selectVisibleNotices([warning,reward,bottomReward]),{top:warning,popup:undefined});
+assert.deepEqual(selectVisibleNotices([reward]),{top:undefined,popup:undefined});
 assert.equal(POPUP_LIFETIME_MS,5000);
 assert.equal(shouldAutoDismiss(popup),true);
 assert.equal(shouldAutoDismiss(top),true);
@@ -40,16 +40,16 @@ try{
   const cancel=startPopupTimer(second.id,id=>fired.push(id));
   tick(1000);cancel();tick(5000);
   assert.deepEqual(fired,[popup.id]);
-  // Both visible slots get independent timers; dismissing the reward manually
-  // cancels only its own timer.
-  const rewardTimer=startPopupTimer(reward.id,id=>fired.push(id));
+  // Both visible slots get independent timers; dismissing the top notice
+  // manually cancels only its own timer.
+  const topTimer=startPopupTimer(top.id,id=>fired.push(id));
   startPopupTimer(second.id,id=>fired.push(id));
   tick(4999);assert.deepEqual(fired,[popup.id]);
-  rewardTimer();
+  topTimer();
   tick(1);assert.deepEqual(fired,[popup.id,second.id]);
-  startPopupTimer(secondReward.id,id=>fired.push(id));
+  startPopupTimer(trust.id,id=>fired.push(id));
   tick(4999);assert.deepEqual(fired,[popup.id,second.id]);
-  tick(1);assert.deepEqual(fired,[popup.id,second.id,secondReward.id]);
+  tick(1);assert.deepEqual(fired,[popup.id,second.id,trust.id]);
 }finally{globalThis.setTimeout=realSet;globalThis.clearTimeout=realClear;}
 
 const map=new Map();
@@ -87,9 +87,5 @@ release();await flushing;
 assert.deepEqual(sent,[popup.id,second.id,warning.id,top.id]);
 assert.equal(queue.visible([popup,second,warning,top]).length,0);
 assert.equal(map.has(queue.key),false);
-const rewardQueue=new NoticeDismissalQueue('reward-visitor',storage,()=>now);
-rewardQueue.hide(reward.id);
-assert.deepEqual(selectVisibleNotices(rewardQueue.visible([reward,secondReward,popup])),{top:secondReward,popup});
-await rewardQueue.flush(async id=>assert.equal(id,reward.id));
-assert.deepEqual(rewardQueue.visible([reward,secondReward]),[secondReward]);
-console.log('PASS: automatic top admin/trust/name/reward dismissal, independent top/bottom timers, manual cross/dismiss, warning preservation, 5-second timer, cancellation, independent notice IDs, instant local hide, persistent offline queue, Retry-After, serial acknowledgements, stale GET suppression and visitor isolation.');
+assert.deepEqual(selectVisibleNotices([reward,secondReward,popup]),{top:undefined,popup});
+console.log('PASS: reward notification suppression, automatic top admin/trust/name dismissal, independent top/bottom timers, manual cross/dismiss, warning preservation, 5-second timer, cancellation, independent notice IDs, instant local hide, persistent offline queue, Retry-After, serial acknowledgements, stale GET suppression and visitor isolation.');

@@ -96,8 +96,6 @@
 .vm-notice-popup { bottom: 20px; left: 16px; width: min(calc(100% - 32px), 400px); }
 .vm-notice-success { --notice-bg:#123a2a; --notice-edge:#57d9a0; --notice-glow:#32e6a34d; }
 .vm-notice-message { --notice-bg:#3d211f; --notice-edge:#c87875; --notice-glow:#f05a5240; }
-.vm-notice-badge.vm-notice-success { --notice-bg:#322b13; --notice-edge:#f5cc74; --notice-glow:#e5bb5350; }
-.vm-badge-reward { display:flex; align-items:center; gap:12px; margin-top:10px; padding:10px 12px; border:1px solid #f5cc7460; border-radius:10px; background:#d8ae3612; color:#ffdd93; }
 .vm-notice-danger { --notice-bg:#6b1821; --notice-edge:#ff6b77; --notice-glow:#ff344e60; }
 .vm-notice-top::before { content:''; position:absolute; pointer-events:none; top:0; left:0; height:100%; width:36%; background:linear-gradient(100deg,transparent,#ffffff17,transparent); animation:vm-notice-shine 1.2s ease-out both; }
 .vm-notice-inner { position:relative; display:flex; align-items:flex-start; gap:12px; padding:18px; max-height:42vh; overflow:auto; }

@@ -5,7 +5,7 @@ import type {AdminVisitorRecord} from '../../shared/types';
 import type {DisplayRecord,DisplaySnapshot} from '../../shared/display-monitor';
 import {api} from '../lib/api';
 const time=(n?:number|null)=>n?new Date(n).toLocaleTimeString():'—';
-const labels:Record<string,string>={advertisement:'Advertisement',announcement:'Announcement',emergency:'Emergency announcement',warning:'Warning',message:'Admin message',reward:'Reward popup',trust:'Trust update',name:'Name update',restriction_notice:'Restriction notice',reupload_request:'Selfie request'};
+const labels:Record<string,string>={advertisement:'Advertisement',announcement:'Announcement',emergency:'Emergency announcement',warning:'Warning',message:'Admin message',trust:'Trust update',name:'Name update',restriction_notice:'Restriction notice',reupload_request:'Selfie request'};
 function statusOf(r:DisplayRecord){
  if(r.dismissedAt)return 'Dismissed';
  if(r.displayedAt)return 'Displayed';
@@ -21,7 +21,7 @@ function DeliveryPreview({record,device}:{record:DisplayRecord;device:'mobile'|'
    <div className="flex items-center justify-between border-b border-slate-700 pb-2 text-xs text-slate-400"><span>VibeMatch BD</span>{device==='mobile'?<Smartphone size={14}/>:<Monitor size={14}/>}</div>
    <div className={notice&&record.placement==='popup'?'pt-16':'pt-3'}>
     <div className="rounded-md border border-white/15 p-3 text-sm text-white break-words" style={{background:bg}}>
-     <span className="text-[10px] font-bold tracking-wide opacity-80">{record.kind==='warning'?'IMPORTANT · VIBEMATCH ADMIN':record.source==='advertisement'?'ADVERTISEMENT':record.kind==='reward'?'VIBEMATCH REWARDS':labels[record.kind]||record.source}</span>
+     <span className="text-[10px] font-bold tracking-wide opacity-80">{record.kind==='warning'?'IMPORTANT · VIBEMATCH ADMIN':record.source==='advertisement'?'ADVERTISEMENT':labels[record.kind]||record.source}</span>
      <h4 className="mt-1 font-bold">{record.title}</h4>
      {record.delta!==undefined&&<p className="text-lg font-bold">{record.delta>0?'+':''}{record.delta} points · Trust {record.score}/100</p>}
      <p className="mt-1 whitespace-pre-wrap">{record.text}</p>
@@ -53,7 +53,8 @@ export function LiveDisplayMonitor({visitors,user}:{visitors:AdminVisitorRecord[
   catch(e){setNotice(e instanceof Error?e.message:'Refresh failed.');}
   finally{busyRef.current=false;setBusy(false);}
  }
- const record=snapshot?.items.find(r=>r.source+':'+r.id===focus)||snapshot?.items[0];
+ const visibleItems=snapshot?.items.filter(r=>r.kind!=='reward')||[];
+ const record=visibleItems.find(r=>r.source+':'+r.id===focus)||visibleItems[0];
  return <section className="vc-panel space-y-4">
    <div className="flex flex-wrap items-start justify-between gap-2"><div><h3 className="flex items-center gap-2 font-semibold"><Eye size={19} className="text-cyan-300"/>Live Display Monitor</h3><p className="mt-1 text-xs text-slate-400">App notifications only. Displayed means the browser reported visibility, not that the person read it. No screen recording.</p></div><button type="button" disabled={!id||busy} onClick={()=>void refresh()} className="rounded-lg border border-cyan-400/30 px-3 py-2 text-xs text-cyan-200 disabled:opacity-50"><RefreshCw size={14} className="inline mr-1"/>Request delivery refresh</button></div>
    <div className="grid gap-2 sm:grid-cols-2">
@@ -67,7 +68,7 @@ export function LiveDisplayMonitor({visitors,user}:{visitors:AdminVisitorRecord[
     <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-400">Preview reconstructed from the notification sent to this visitor.</p><div className="flex gap-2">{(['mobile','desktop'] as const).map(d=><button key={d} className={'rounded-md border px-3 py-1 text-xs capitalize '+(device===d?'border-cyan-300 text-cyan-200':'border-slate-600 text-slate-400')} onClick={()=>setDevice(d)}>{d}</button>)}</div></div>
     {record?<DeliveryPreview record={record} device={device}/>:<p className="rounded-lg border border-slate-700 p-4 text-sm text-slate-400">No display events recorded yet.</p>}
     <h4 className="font-semibold text-sm">Delivery history</h4>
-    <div className="max-h-[460px] overflow-y-auto space-y-2">{snapshot.items.map(r=>{
+    <div className="max-h-[460px] overflow-y-auto space-y-2">{visibleItems.map(r=>{
      const k=r.source+':'+r.id,status=statusOf(r),isDisplayed=status==='Displayed';
      return <button type="button" key={k} onClick={()=>setFocus(k)} className={'w-full rounded-lg border text-left p-3 '+(record?.id===r.id?'border-cyan-400/70':'border-slate-700')}>
        <div className="flex flex-wrap justify-between items-start gap-2"><div className="min-w-0"><p className="font-medium text-sm break-words">{r.title}</p><p className="text-xs text-slate-400">{labels[r.kind]||r.kind} · {r.source==='support'?'Support inbox':r.placement==='popup'?'Popup':r.source}</p></div><span className={'inline-flex items-center gap-1 rounded border px-2 py-1 text-xs '+(isDisplayed?'border-emerald-500/50 text-emerald-200':status==='Dismissed'?'border-slate-500 text-slate-300':'border-amber-500/40 text-amber-200')}>{isDisplayed?<CheckCircle2 size={13}/>:status==='Pending'?<Clock size={13}/>:<AlertCircle size={13}/>} {status}</span></div>

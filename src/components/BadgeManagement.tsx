@@ -35,7 +35,7 @@ export function BadgeManagement({data,user,refresh}:{data:AdminDashboardData;use
   finally{setBusy(false);}
  }
  return <div className="space-y-5">
-  <header><h3 className="flex items-center gap-2 font-semibold"><Award className="h-5 w-5 text-amber-300"/> Badge rewards</h3><p className="mt-1 text-xs text-slate-400">Award and revoke community badges. New awards display a VibeMatch Rewards notification. Badges do not change trust score, account verification or permissions.</p></header>
+  <header><h3 className="flex items-center gap-2 font-semibold"><Award className="h-5 w-5 text-amber-300"/> Badge rewards</h3><p className="mt-1 text-xs text-slate-400">Award and revoke community badges silently. Badges do not change trust score, account verification or permissions.</p></header>
   {notice&&<p role="status" className="flex items-center gap-2 rounded-lg border border-emerald-400/30 bg-emerald-500/10 p-3 text-sm text-emerald-200"><CheckCircle2 size={16}/>{notice}</p>}
   {error&&<p role="alert" className="rounded-lg border border-red-400/30 bg-red-500/10 p-3 text-sm text-red-200">{error}</p>}
   <label className="block text-xs font-semibold">Search visitors<input className={input} placeholder="Nickname or visitor ID" value={query} onChange={e=>setQuery(e.target.value)} disabled={busy}/></label>

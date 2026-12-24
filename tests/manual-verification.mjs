@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath,pathToFileURL } from 'node:url';
 import { WebSocket } from 'ws';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -42,7 +42,7 @@ globalThis.fetch = async (url, init) => {
  return nativeFetch(url,init);
 };
 `);
-const startChild = (provisional='true') => spawn(process.execPath, ['--import',path.join(work,'mock-auth.mjs'),path.join(root,'server.js')],
+const startChild = (provisional='true') => spawn(process.execPath, ['--import',pathToFileURL(path.join(work,'mock-auth.mjs')).href,path.join(root,'server.js')],
   { cwd:work, env:{...process.env, GEMINI_API_KEY:'', NODE_ENV:'production', PROVISIONAL_TEXT_READY:provisional, PORT:String(port), ADMIN_ALLOWED_EMAILS:testEmail, VISITOR_SESSION_SECRET:'test-only-stable-secret-12345',MEDIA_SAFETY_READY:'true',VIDEO_SAFETY_READY:'false',TURN_KEY_ID:'mock-key',TURN_KEY_API_TOKEN:'mock-secret',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_ANALYTICS_API_TOKEN:'mock-analytics',DATA_DIR:path.join(work,'data')}, stdio:['ignore','pipe','pipe'] });
 let child = startChild();
 let logs = '';
@@ -98,7 +98,7 @@ try{
   const noVoice=event(sock,'error');sock.send(JSON.stringify({type:'queue:join',mode:'voice'}));await noVoice;
   for(const pendingSocket of [sock,pSock]){
     for(const action of [{type:'queue:join',mode:'text'},{type:'chat:send',text:'Pending hello'},{type:'room:next'},{type:'friend:request'},{type:'friend_chat:send',text:'Pending hello'}]){
-      const denied=event(pendingSocket,'error');pendingSocket.send(JSON.stringify(action));await denied;
+      const denied=event(pendingSocket,action.type==='friend_chat:send'?'friend_chat:unavailable':'error');pendingSocket.send(JSON.stringify(action));await denied;
     }
   }
   assert.deepEqual((await req('/api/friends',{cookie})).data.friends,[]);
@@ -242,15 +242,16 @@ try{
   assert.equal((await req('/api/chat/feedback',{method:'POST',cookie:cookie2,body:{id:prompt2.id,answer:'yes'}})).status,200);
   assert.equal((await req('/api/chat/feedback',{method:'POST',cookie:cookie2,body:{id:prompt2.id,answer:'yes'}})).status,200);
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.trustScore,53);
-  const nameAndReward=(await req('/api/notices',{cookie})).data.notices;
-  assert.ok(nameAndReward.some(n=>n.kind==='name'&&n.placement==='top'&&n.text.includes('নীলা')));
-  const rewardNotice=nameAndReward.find(n=>n.kind==='reward'&&n.delta===3);assert.ok(rewardNotice);
-  assert.ok(!(await req('/api/notices',{cookie:cookie2})).data.notices.some(n=>n.id===rewardNotice.id));
+  const nameNotices=(await req('/api/notices',{cookie})).data.notices;
+  assert.ok(nameNotices.some(n=>n.kind==='name'&&n.placement==='top'&&n.text.includes('নীলা')));
+  assert.ok(!nameNotices.some(n=>n.kind==='reward'));
+  const nameNotice=nameNotices.find(n=>n.kind==='name');assert.ok(nameNotice);
+  assert.ok(!(await req('/api/notices',{cookie:cookie2})).data.notices.some(n=>n.id===nameNotice.id));
   assert.equal((await req('/api/notices')).status,401);
-  await req('/api/notices/dismiss',{method:'POST',cookie:cookie2,body:{id:rewardNotice.id}});
-  assert.ok((await req('/api/notices',{cookie})).data.notices.some(n=>n.id===rewardNotice.id));
-  await req('/api/notices/dismiss',{method:'POST',cookie,body:{id:rewardNotice.id}});
-  assert.ok(!(await req('/api/notices',{cookie})).data.notices.some(n=>n.id===rewardNotice.id));
+  await req('/api/notices/dismiss',{method:'POST',cookie:cookie2,body:{id:nameNotice.id}});
+  assert.ok((await req('/api/notices',{cookie})).data.notices.some(n=>n.id===nameNotice.id));
+  await req('/api/notices/dismiss',{method:'POST',cookie,body:{id:nameNotice.id}});
+  assert.ok(!(await req('/api/notices',{cookie})).data.notices.some(n=>n.id===nameNotice.id));
   assert.equal((await req('/api/admin/trust/'+id,{method:'POST',headers:auth,body:{delta:-3,reason:'Reset for independent synthetic checks'}})).data.review.score,50);
   assert.deepEqual((await req('/api/chat/feedback',{cookie})).data.prompts,[]);
   const feedbackDashboard=(await req('/api/admin/dashboard',{headers:auth})).data;

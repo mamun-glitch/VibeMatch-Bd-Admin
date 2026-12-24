@@ -73,17 +73,15 @@ try{
  assert.deepEqual(grant.data.manualBadges.find(b=>b.name==='Helpful'),{name:'Helpful',source:'admin',expiresAt:initialExpiry});
  const profile=(await boot(cookie)).data.profile;
  assert.ok(profile.badges.some(b=>b.name==='Helpful'&&b.expiresAt===initialExpiry));assert.equal(profile.trustScore,score);
- let rewards=await badgeNotices();assert.equal(rewards.length,1);
- assert.equal(rewards[0].kind,'reward');assert.equal(rewards[0].placement,'top');assert.equal(rewards[0].delta,undefined);
- assert.deepEqual(rewards[0].badgeReward,{name:'Helpful',expiresAt:initialExpiry});const rewardId=rewards[0].id;
+ assert.equal((await badgeNotices()).length,0);
  const other=await boot();assert.equal((await badgeNotices(other.cookie)).length,0);
  assert.equal((await request('/api/admin/badges/'+id,{method:'POST',cookie,body:{name:'Helpful',action:'remove',expiresAt:null}})).status,401);
  const updatedExpiry=Date.now()+3*86400000;
  const durationUpdate=await admin('badges/'+id,'POST',{name:'Helpful',action:'assign',expiresAt:updatedExpiry});
  assert.equal(durationUpdate.status,200);assert.equal(durationUpdate.data.awarded,false);
- rewards=await badgeNotices();assert.equal(rewards.length,1);assert.equal(rewards[0].id,rewardId);assert.equal(rewards[0].badgeReward.expiresAt,updatedExpiry);
+ assert.equal((await badgeNotices()).length,0);
  const duplicate=await admin('badges/'+id,'POST',{name:'Helpful',action:'assign',expiresAt:updatedExpiry});
- assert.equal(duplicate.data.changed,false);assert.equal((await badgeNotices()).length,1);
+ assert.equal(duplicate.data.changed,false);assert.equal((await badgeNotices()).length,0);
  assert.equal((await admin('badges/'+id,'POST',{name:'Helpful',action:'remove',expiresAt:null})).status,200);
  assert.ok(!(await boot(cookie)).data.profile.badges.some(b=>b.name==='Helpful'));assert.equal((await badgeNotices()).length,0);
  assert.equal((await admin('badges/'+id,'POST',{name:'Early Member',action:'assign',expiresAt:Date.now()-1000})).status,400);
@@ -95,8 +93,7 @@ try{
  assert.equal((await badgeNotices()).length,0);
  const permanent=await admin('badges/'+id,'POST',{name:'Community Star',action:'assign',expiresAt:null});
  assert.equal(permanent.data.awarded,true);
- const permanentId=(await badgeNotices())[0].id;
- assert.equal((await badgeNotices())[0].badgeReward.expiresAt,null);
+ assert.equal((await badgeNotices()).length,0);
  const ad=(await admin('advertisements','POST',{title:'Scheduled test',message:'Community event',durationMinutes:3,startsAt:Date.now()+60000,allAudiencesConfirmed:true})).data.advertisements[0];
  assert.equal((await request('/api/advertisements')).data.advertisements.length,0);
  await admin('advertisements/'+ad.id,'PATCH',{action:'publish',durationMinutes:3,allAudiencesConfirmed:true});
@@ -122,12 +119,10 @@ try{
  assert.equal(renewed.data.profile.verificationStatus,'approved');assert.equal(renewed.data.profile.verifiedAt,verified.data.profile.verifiedAt);
  assert.equal(renewed.data.profile.textReviewConsentAccepted,true);
  assert.ok(renewed.data.profile.badges.some(b=>b.name==='Community Star'&&b.expiresAt===null));
- assert.equal((await badgeNotices())[0].id,permanentId);
- assert.equal((await request('/api/notices/dismiss',{method:'POST',cookie,body:{id:permanentId}})).status,200);
  assert.equal((await badgeNotices()).length,0);
  assert.equal((await admin('badges/'+id,'POST',{name:'Community Star',action:'remove',expiresAt:null})).status,200);
  assert.ok(!(await boot(cookie)).data.profile.badges.some(b=>b.name==='Community Star'));
- console.log('PASS: new badge reward, expiry updates without duplicate rewards, permanent grant and restart persistence, authorization, visitor isolation, expiration, removal and dismissal.');
+ console.log('PASS: badge assignment, expiry updates, permanent grant and restart persistence, authorization, visitor isolation, expiration, removal and silent notification suppression.');
  const stranger=await boot();assert.equal(stranger.data.profile.verified,false);assert.notEqual(stranger.data.profile.visitorId,id);
  // Server restart alone does not cancel ongoing announcements.
  assert.equal((await publicNotices()).data.announcements[0].text,'MATCH TIME GUYS');

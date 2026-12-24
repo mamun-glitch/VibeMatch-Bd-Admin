@@ -17,6 +17,6 @@ try{
  const badges=renderToStaticMarkup(createElement(BadgeList,{badges:[{name:'Helpful',source:'admin',expiresAt:null},{name:'Early Member',source:'admin',expiresAt:now-5000},{name:'Community Star',source:'admin',expiresAt:now+86400000}]}));
  assert.match(badges,/Helpful/);assert.match(badges,/Community Star/);assert.doesNotMatch(badges,/Early Member/);
  const notice=readFileSync(join(root,'src/components/VisitorNotices.tsx'),'utf8');
- assert.match(notice,/badgeReward.name/);assert.match(notice,/VIBEMATCH REWARDS/);assert.match(notice,/Valid until/);assert.match(notice,/Permanent badge/);
- console.log('PASS: badge workspace duration & permanent controls, visitor selection, active badge expiry filtering and reward notification content.');
+ assert.doesNotMatch(notice,/badgeReward/);assert.doesNotMatch(notice,/VIBEMATCH REWARDS/);assert.doesNotMatch(notice,/Sparkles/);
+ console.log('PASS: badge workspace duration & permanent controls, visitor selection, active badge expiry filtering and reward notification removal.');
 }finally{rmSync(temp,{recursive:true,force:true});}

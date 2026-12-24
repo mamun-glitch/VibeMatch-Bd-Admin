@@ -349,11 +349,9 @@ class DurableStore {
   }
   public getVisitorNotices(id:string):VisitorNotice[]{
     const session=this.messageSessions.get(id);
-    const now=Date.now();
-    const activeManual=(this.data.manualBadges[id]||[]).filter(b=>b.expiresAt===null||b.expiresAt>now);
     return (this.data.visitorNotices[id]||[])
+      .filter(n=>n.kind!=='reward')
       .filter(n=>(!n.messageId&&n.kind!=='message'&&n.kind!=='warning')||!!session&&n.messageSessionId===session)
-      .filter(n=>!n.badgeReward||activeManual.some(b=>b.name===n.badgeReward!.name))
       .map(({messageSessionId:_,...notice})=>notice);
   }
   public dismissVisitorNotice(id:string,noticeId:string){
@@ -366,7 +364,7 @@ class DurableStore {
     const record:TrustReview={id:generateId('tr'),visitorId,delta,previousScore,appliedDelta:v.trustScore-previousScore,score:v.trustScore,reason,reviewer,...(source?{source,rewardKey}:{}),createdAt:new Date().toISOString()};
     this.data.trustReviews.unshift(record);
     const actual=record.appliedDelta??0;
-    this.appendVisitorNotice(visitorId,{kind:source?'reward':'trust',placement:'top',title:source==='duration'?'10-minute conversation reward':source==='positive_feedback'?'Positive feedback reward':'Admin updated your trust',text:source?'Your trust score has been updated.':reason,delta:actual,score:record.score});
+    if(!source)this.appendVisitorNotice(visitorId,{kind:'trust',placement:'top',title:'Admin updated your trust',text:reason,delta:actual,score:record.score});
     return record;
   }
   public getDurationReward(visitorId:string,key:string):TrustReview|undefined {
@@ -465,17 +463,9 @@ class DurableStore {
     const changed=action==='assign'?(!active||existing!.expiresAt!==expiresAt):!!existing;
     if(changed){
       this.data.manualBadges[id]=list;
-      // One durable reward per new grant. An expiry update changes the existing
-      // undelivered notice, while expiry/revocation never leaves a stale reward.
-      if(action==='remove'||awarded){
-        this.data.visitorNotices[id]=(this.data.visitorNotices[id]||[]).filter(n=>n.badgeReward?.name!==name);
-      }else {
-        for(const n of this.data.visitorNotices[id]||[])if(n.badgeReward?.name===name)n.badgeReward.expiresAt=expiresAt;
-      }
-      if(awarded)this.appendVisitorNotice(id,{kind:'reward',placement:'top',title:'New badge unlocked!',text:'An administrator awarded you the '+name+' badge.',badgeReward:{name,expiresAt}});
       this.data.badgeHistory.unshift({visitorId:id,name,action,at:now,by,expiresAt:action==='assign'?expiresAt:null});
       this.data.badgeHistory=this.data.badgeHistory.slice(0,1000);
-      // Persist assignment and reward atomically in the same store snapshot.
+      // Persist assignment atomically in the same store snapshot.
       this.flushSync(this.data);
     }
     return {awarded,changed,manualBadges:list.filter(b=>b.expiresAt===null||b.expiresAt>now)};
