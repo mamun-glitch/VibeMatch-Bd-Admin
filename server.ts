@@ -2694,8 +2694,15 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir,{
+      index:false,
+      setHeaders:(res,filePath)=>{
+        const hashedViteAsset=/^index-[A-Za-z0-9_-]+\.(?:js|css)$/.test(path.basename(filePath));
+        res.setHeader('Cache-Control',hashedViteAsset?'public, max-age=31536000, immutable':'no-cache');
+      },
+    }));
     app.get('*', (_req, res) => {
+      res.setHeader('Cache-Control','no-store');
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
