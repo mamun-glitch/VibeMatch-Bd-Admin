@@ -16,6 +16,8 @@ import { LOBBY_PHRASES } from './shared/limited-lobby.ts';
 import { AssuranceBridge, verifierUrl, photoAuthorization, photoDigest, type Challenge } from './server/assurance-bridge.ts';
 import { ReviewPresence, autoReviewAllowed, assuranceConfigured, screenEnabled, screenSelfie, validateAssurance } from './server/hybrid-verification.ts';
 import { recordReciprocalText, recordConnectedHeartbeat, durationProgress, TRUST_DURATION_MS, type TextActivity, type CallActivity } from './server/trust-rewards.ts';
+import {RateLimiter,CHAT_MESSAGE_LIMIT,WS_EVENT_LIMIT,REPORT_SUBMISSION_LIMIT,POLL_PER_VISITOR_LIMIT,POLL_PER_NETWORK_LIMIT} from './server/rate-limit.ts';
+import {createTrustedProxy} from './server/proxy.ts';
 import { TEXT_REVIEW_POLICY_VERSION } from './shared/types.ts';
 import { GENDER_OPTIONS } from './shared/types.ts';
 import cookieParser from 'cookie-parser';
@@ -62,9 +64,11 @@ import { evaluateMessageSafety } from './server/moderation.ts';
 import { generateId, store, type StoredVisitor } from './server/store.ts';
 
 const PORT = Number(process.env.PORT || 3000);
+const HOST = process.env.HOST || '0.0.0.0';
 const serverBootId=generateId('boot');
 const restartAvailable=process.env.VIBEMATCH_RESTART_SUPERVISED==='1';
 const isProd = process.env.NODE_ENV === 'production';
+const trustedProxy=createTrustedProxy(process.env.TRUSTED_PROXY_CIDRS||'');
 if(isProd && (!process.env.VISITOR_SESSION_SECRET || process.env.VISITOR_SESSION_SECRET.length < 24 || !process.env.ADMIN_ALLOWED_EMAILS)) throw new Error('Production requires stable VISITOR_SESSION_SECRET (24+ characters) and ADMIN_ALLOWED_EMAILS.');
 function modeAllowed(mode:ChatMode, id:string):boolean {
   const v=store.getVisitor(id);
@@ -77,16 +81,11 @@ function modeAllowed(mode:ChatMode, id:string):boolean {
   return process.env.VIDEO_SAFETY_READY==='true' && store.getConfig().videoCallsEnabled && store.getTrustScore(id)>=80;
 }
 function pairCallAllowed(a:string,b:string,mode:CallMode):boolean {return modeAllowed(mode,a)&&modeAllowed(mode,b)&&store.isCallApproved(a,b,mode);}
-const rateBuckets=new Map<string,{start:number,count:number}>();
-function withinRate(key:string,limit:number,windowMs:number) {
-  const now=Date.now(), previous=rateBuckets.get(key);
-  if(!previous || now-previous.start>=windowMs){rateBuckets.set(key,{start:now,count:1});return true;}
-  if(previous.count>=limit)return false;previous.count++;return true;
-}
-setInterval(()=>{const now=Date.now();for(const[k,v]of rateBuckets)if(now-v.start>3600000)rateBuckets.delete(k);},60000).unref();
+const rateLimiter=new RateLimiter();
+function withinRate(key:string,limit:number,windowMs:number){return rateLimiter.within(key,limit,windowMs);}
+setInterval(()=>rateLimiter.prune(),60000).unref();
 function rateLimitReply(res:Response,key:string,message='Too many requests. Please retry shortly.',code='RATE_LIMITED'){
-  const bucket=rateBuckets.get(key);
-  const retryAfter=bucket?Math.max(1,Math.ceil((bucket.start+60000-Date.now())/1000)):1;
+  const retryAfter=rateLimiter.retryAfter(key,60000);
   res.setHeader('Retry-After',String(retryAfter));
   res.setHeader('Cache-Control','private, no-store');
   res.status(429).json({error:message,code,retryAfter});
@@ -612,6 +611,7 @@ function getValidatedBase64Image(dataUrl: string): { mimeType: string; data: str
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy',trustedProxy);
   const reviewPresence=new ReviewPresence();
   const assuranceBridge=new AssuranceBridge();
   const limitedLobby=new LimitedLobby();
@@ -679,7 +679,6 @@ async function startServer() {
   setInterval(enforceMediaPolicy,5000).unref();
   setInterval(()=>{for(const room of rooms.values())liveReviewStatus(room);},5000).unref();
   setInterval(()=>{for(const id of store.expirePendingVerifications()){stopParticipantChat(id);const v=store.getVisitor(id);if(v)sendToVisitor(id,{type:'profile:update',profile:toPublicProfile(v)});}},60*1000).unref();
-  app.set('trust proxy', isProd ? 1 : false);
   app.use(cookieParser());
   app.use(express.json({ limit: '6mb' }));
   app.use('/api', verifySameOriginOrHeader);
@@ -756,12 +755,13 @@ async function startServer() {
       next();return;
     }
     const game=/^\/games\/?$/i.test(req.path);
-    const category=game?'game':/^\/watch\/?$/i.test(req.path)?'watch':/^\/display\/receipts\/?$/i.test(req.path)?'display':'session';
+    const polling=req.method==='GET'&&/^\/(?:notices|support\/messages|friends(?:\/[^/]+\/messages)?|verify\/status|chat\/feedback|advertisements|platform\/notices)\/?$/i.test(req.path);
+    const category=game?'game':/^\/watch\/?$/i.test(req.path)?'watch':/^\/display\/receipts\/?$/i.test(req.path)?'display':polling?'poll':'session';
     const networkKey='http:'+category+':network:'+ip;
     const sessionKey='http:'+category+':visitor:'+id;
     // Limits remain enforced even when callers rotate visitor cookies.
-    const perVisitor=category==='game'?210:category==='watch'?180:category==='display'?60:240;
-    const perNetwork=category==='game'||category==='watch'?2400:category==='display'?1200:2400;
+    const perVisitor=category==='game'?210:category==='watch'?180:category==='display'?60:category==='poll'?POLL_PER_VISITOR_LIMIT:240;
+    const perNetwork=category==='game'||category==='watch'?2400:category==='display'?1200:category==='poll'?POLL_PER_NETWORK_LIMIT:2400;
     if(!withinRate(networkKey,perNetwork,60000)){rateLimitReply(res,networkKey);return;}
     if(!withinRate(sessionKey,perVisitor,60000)){rateLimitReply(res,sessionKey);return;}
     next();
@@ -1294,7 +1294,6 @@ async function startServer() {
     if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
     const parsed=z.object({id:z.string().min(5).max(180),answer:z.enum(['yes','no']),reason:z.string().trim().max(500).default('')}).safeParse(req.body);
     if(!parsed.success||(parsed.data.answer==='no'&&parsed.data.reason.length<3)){res.status(400).json({error:'Please explain why you were not satisfied.'});return;}
-    if(!withinRate('feedback:'+id,40,60000)){res.status(429).json({error:'Please try again shortly.'});return;}
     const result=store.submitChatFeedback(id,parsed.data.id,parsed.data.answer,parsed.data.reason);
     if(!result){res.status(403).json({error:'Feedback request unavailable.'});return;}
     if(result.reward)publishTrust(result.reward);
@@ -1322,7 +1321,10 @@ async function startServer() {
       return;
     }
 
-    if(!store.getVisitor(parsed.data.reportedId)||parsed.data.reportedId===visitorId||!withinRate('report:'+visitorId,10,3600000)){res.status(400).json({error:'Invalid report or reporting rate exceeded.'});return;}
+    if(!store.getVisitor(parsed.data.reportedId)||parsed.data.reportedId===visitorId){res.status(400).json({error:'Invalid report.'});return;}
+    const duplicateInput={reporterId:visitorId,reportedId:parsed.data.reportedId,reason:parsed.data.reason,details:parsed.data.details,contextType:parsed.data.contextType,roomId:parsed.data.roomId||null};
+    if(store.hasDuplicateReport(duplicateInput)){res.status(409).json({error:'This report has already been submitted.'});return;}
+    if(!withinRate('report:'+visitorId,REPORT_SUBMISSION_LIMIT,60000)){rateLimitReply(res,'report:'+visitorId,'Too many report submissions. Please retry shortly.','REPORT_RATE_LIMITED');return;}
     let excerpt = '';
     if (parsed.data.roomId) {
       const rm = rooms.get(parsed.data.roomId);
@@ -2161,7 +2163,7 @@ async function startServer() {
       if (!visitor) return;
 
       const type = String(msg.type || '');
-      if (!withinRate('ws:'+visitorId,120,10000)) {ws.close(1008,'Rate limit');return;}
+      if (!withinRate('ws:'+visitorId,WS_EVENT_LIMIT,10000)) {ws.close(1008,'Rate limit');return;}
 
       if (type === 'ping') {
         store.touchPresence(visitorId);
@@ -2294,7 +2296,7 @@ async function startServer() {
       }
       if (type === 'voice:transcript') return;
       if (type === 'chat:send') {
-        if(!withinRate('message:'+visitorId,25,10000)){sendToVisitor(visitorId,{type:'error',message:'You are sending messages too quickly.'});return;}
+        if(!withinRate('message:'+visitorId,CHAT_MESSAGE_LIMIT,10000)){sendToVisitor(visitorId,{type:'error',message:'You are sending messages too quickly.'});return;}
         const text = String(msg.text || '').trim().slice(0, 1200);
         if (!text) return;
         const roomId = userRoom.get(visitorId);
@@ -2445,7 +2447,7 @@ async function startServer() {
       if (type === 'friend_chat:send') {
         const friendshipId = String(msg.friendshipId || '');
         const unavailable = (reason:string) => sendToVisitor(visitorId,{type:'friend_chat:unavailable',friendshipId,clientMessageId:msg.clientMessageId||null,reason});
-        if(!withinRate('message:'+visitorId,25,10000)){unavailable('You are sending messages too quickly. Please try again shortly.');return;}
+        if(!withinRate('message:'+visitorId,CHAT_MESSAGE_LIMIT,10000)){unavailable('You are sending messages too quickly. Please try again shortly.');return;}
         const text = String(msg.text || '').trim().slice(0, 1200);
         if (!friendshipId || !text) return;
 
@@ -2707,7 +2709,7 @@ async function startServer() {
     });
   }
 
-  server.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, HOST, () => {
     console.log(`VibeMatch BD server listening on http://localhost:${PORT}`);
   });
 }

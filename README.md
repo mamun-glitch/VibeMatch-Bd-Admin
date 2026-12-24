@@ -49,6 +49,20 @@ docker compose logs -f app
 ```
 Caddy obtains HTTPS certificates after DNS is correct; WebRTC/camera requires HTTPS except localhost. Backend service is not published to the host. Keep .env outside version control. Docker configuration was prepared, not run in a live VPS environment.
 A stable session secret is required in production; losing or rotating it invalidates anonymous browser identities. Clearing cookies also loses access to the original visitor identity and is a ban-evasion limitation.
+For a native Ubuntu Nginx + Node.js + PM2 deployment, set `HOST=127.0.0.1`, `PORT=3000`, and `TRUSTED_PROXY_CIDRS=127.0.0.1/32` in the application `.env`. Node/PM2 will bind only to `127.0.0.1:3000`. Nginx must overwrite `X-Forwarded-For` with `$remote_addr`, never preserve a client-supplied forwarding chain, and forward WebSocket upgrade headers:
+```nginx
+location / {
+  proxy_pass http://127.0.0.1:3000;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection "upgrade";
+}
+```
+Do not add public client CIDRs or `0.0.0.0/0`; otherwise callers can spoof their rate-limit IP. If Nginx connects over IPv6 loopback, add `::1/128` as a second comma-separated CIDR.
 
 ## 4. TURN + media
 Cloudflare Realtime TURN setup: https://developers.cloudflare.com/realtime/turn/

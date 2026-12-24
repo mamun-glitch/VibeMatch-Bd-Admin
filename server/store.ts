@@ -1361,6 +1361,10 @@ class DurableStore {
     this.scheduleSave();
     return rec;
   }
+  public hasDuplicateReport(input:{reporterId:string;reportedId:string;reason:string;details:string;contextType:ContextType;roomId:string|null}):boolean{
+    const cutoff=Date.now()-60000;
+    return this.data.reports.some(r=>r.reporterId===input.reporterId&&r.reportedId===input.reportedId&&r.reason===input.reason&&r.details===input.details&&r.contextType===input.contextType&&r.roomId===input.roomId&&Date.parse(r.createdAt)>=cutoff);
+  }
 
   // Reset the report queue, not the independent moderation/restriction records.
   public clearReports():number {

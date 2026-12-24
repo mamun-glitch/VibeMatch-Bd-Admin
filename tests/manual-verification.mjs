@@ -43,7 +43,7 @@ globalThis.fetch = async (url, init) => {
 };
 `);
 const startChild = (provisional='true') => spawn(process.execPath, ['--import',pathToFileURL(path.join(work,'mock-auth.mjs')).href,path.join(root,'server.js')],
-  { cwd:work, env:{...process.env, GEMINI_API_KEY:'', NODE_ENV:'production', PROVISIONAL_TEXT_READY:provisional, PORT:String(port), ADMIN_ALLOWED_EMAILS:testEmail, VISITOR_SESSION_SECRET:'test-only-stable-secret-12345',MEDIA_SAFETY_READY:'true',VIDEO_SAFETY_READY:'false',TURN_KEY_ID:'mock-key',TURN_KEY_API_TOKEN:'mock-secret',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_ANALYTICS_API_TOKEN:'mock-analytics',DATA_DIR:path.join(work,'data')}, stdio:['ignore','pipe','pipe'] });
+  { cwd:work, env:{...process.env, GEMINI_API_KEY:'', NODE_ENV:'production', PROVISIONAL_TEXT_READY:provisional, PORT:String(port), ADMIN_ALLOWED_EMAILS:testEmail, VISITOR_SESSION_SECRET:'test-only-stable-secret-12345',TRUSTED_PROXY_CIDRS:'127.0.0.1/32,::1/128',MEDIA_SAFETY_READY:'true',VIDEO_SAFETY_READY:'false',TURN_KEY_ID:'mock-key',TURN_KEY_API_TOKEN:'mock-secret',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_ANALYTICS_API_TOKEN:'mock-analytics',DATA_DIR:path.join(work,'data')}, stdio:['ignore','pipe','pipe'] });
 let child = startChild();
 let logs = '';
 child.stdout.on('data', d=>logs+=d);
@@ -194,10 +194,38 @@ try{
 
   function event(ws,type,check=()=>true){
     return new Promise((resolve,reject)=>{
+      const caller=new Error().stack;
       const listen=raw=>{const e=JSON.parse(String(raw));if(e.type===type&&check(e)){clearTimeout(timer);ws.off('message',listen);resolve(e);}};
-      const timer=setTimeout(()=>{ws.off('message',listen);reject(new Error('Missing event '+type));},5000);ws.on('message',listen);
+      const timer=setTimeout(()=>{ws.off('message',listen);reject(new Error('Missing event '+type+'\n'+caller));},5000);ws.on('message',listen);
     });
   }
+  function collect(ws,type,count,timeout=30000){
+    return new Promise((resolve,reject)=>{
+      const events=[];
+      const listen=raw=>{const e=JSON.parse(String(raw));if(e.type===type){events.push(e);if(events.length===count){clearTimeout(timer);ws.off('message',listen);resolve(events);}}};
+      const timer=setTimeout(()=>{ws.off('message',listen);reject(new Error('Missing '+count+' '+type+' events'));},timeout);ws.on('message',listen);
+    });
+  }
+  const loadSession=await req('/api/session/bootstrap',{method:'POST',body:{}});
+  for(let i=0;i<240;i++)assert.equal((await req('/api/notices',{cookie:loadSession.cookie})).status,200);
+  for(let i=0;i<240;i++)assert.equal((await req('/api/verify/status',{cookie:loadSession.cookie})).status,200);
+  assert.equal((await req('/api/notices',{cookie:loadSession.cookie})).status,200);
+  for(let i=0;i<240;i++)assert.equal((await req('/api/notices/dismiss',{method:'POST',cookie:loadSession.cookie,body:{id:'load-notice'}})).status,200);
+  assert.equal((await req('/api/notices/dismiss',{method:'POST',cookie:loadSession.cookie,body:{id:'load-notice'}})).status,429);
+  const sharedIp={'X-Forwarded-For':'198.51.100.35'};
+  for(let visitor=0;visitor<10;visitor++){
+    const session=await req('/api/session/bootstrap',{method:'POST',headers:sharedIp,body:{}});
+    for(let i=0;i<240;i++)assert.equal((await req('/api/notices/dismiss',{method:'POST',cookie:session.cookie,headers:sharedIp,body:{id:'shared-load'}})).status,200);
+  }
+  const loadSocket=new WebSocket(base.replace('http','ws')+'/ws?ticket='+loadSession.data.wsTicket);
+  await once(loadSocket,'open');
+  const loadPongs=collect(loadSocket,'pong',500);
+  for(let i=0;i<500;i++)loadSocket.send(JSON.stringify({type:'ping'}));
+  await loadPongs;
+  const loadClosed=once(loadSocket,'close');
+  loadSocket.send(JSON.stringify({type:'ping'}));
+  const [loadCloseCode]=await loadClosed;
+  assert.equal(loadCloseCode,1008);
   sock2=new WebSocket(base.replace('http','ws')+'/ws?ticket='+user2.data.wsTicket);
   await once(sock2,'open');
   const matched=event(sock,'room:matched'), matched2=event(sock2,'room:matched');
@@ -241,6 +269,7 @@ try{
   assert.equal((await req('/api/chat/feedback',{method:'POST',cookie,body:{id:prompt1.id,answer:'no',reason:'Duplicate reason'}})).status,200);
   assert.equal((await req('/api/chat/feedback',{method:'POST',cookie:cookie2,body:{id:prompt2.id,answer:'yes'}})).status,200);
   assert.equal((await req('/api/chat/feedback',{method:'POST',cookie:cookie2,body:{id:prompt2.id,answer:'yes'}})).status,200);
+  for(let i=0;i<41;i++)assert.equal((await req('/api/chat/feedback',{method:'POST',cookie:cookie2,body:{id:prompt2.id,answer:'yes'}})).status,200);
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.trustScore,53);
   const nameNotices=(await req('/api/notices',{cookie})).data.notices;
   assert.ok(nameNotices.some(n=>n.kind==='name'&&n.placement==='top'&&n.text.includes('নীলা')));
@@ -485,6 +514,10 @@ try{
   const ended=event(sock2,'room_call:ended');
   const report=await req('/api/reports',{method:'POST',cookie,body:{reportedId:id2,reason:'Harassment',details:'Test report.',contextType:'stranger_voice',roomId:room.roomId,alsoBlock:true}});
   assert.equal(report.status,201);await ended;
+  assert.equal((await req('/api/reports',{method:'POST',cookie,body:{reportedId:id2,reason:'Harassment',details:'Test report.',contextType:'stranger_voice',roomId:room.roomId,alsoBlock:true}})).status,409);
+  for(let i=0;i<9;i++)assert.equal((await req('/api/reports',{method:'POST',cookie,body:{reportedId:id2,reason:'Load report '+i,details:'Controlled load report.',contextType:'stranger_voice',roomId:null}})).status,201);
+  const reportLimited=await req('/api/reports',{method:'POST',cookie,body:{reportedId:id2,reason:'Load report 9',details:'Controlled load report.',contextType:'stranger_voice',roomId:null}});
+  assert.equal(reportLimited.status,429);assert.equal(reportLimited.data.code,'REPORT_RATE_LIMITED');
   assert.equal((await req('/api/calls/ice',{method:'POST',cookie,body:{roomId:room.roomId}})).status,403);
   // Report actions target the reported participant, not reporter or client-supplied ID.
   const foundReport=(await req('/api/admin/dashboard',{headers:auth})).data.reports.find(r=>r.id===report.data.report.id);

@@ -42,7 +42,7 @@ const nonPublic=subnetList(['0.0.0.0/8','10.0.0.0/8','100.64.0.0/10','127.0.0.0/
 const isPublic=(ip:string)=>!!net.isIP(ip)&&!inBlockList(nonPublic,ip);
 const proxyIp=(req:Request)=>cleanIp(req.ip||req.socket?.remoteAddress);
 function header(req:Request,key:string):string{return typeof req.headers[key]==='string'?req.headers[key].trim():'';}
-// req.ip is the connection passed by the single private Caddy reverse proxy in production.
+// req.ip is the connection passed by the configured trusted reverse proxy.
 // Never trust a caller-supplied country header from a non-Cloudflare source.
 export function visitorNetworkIp(req:Request):string{
   const origin=proxyIp(req);
