@@ -87,7 +87,7 @@
   to { transform: translateX(260%) skewX(-20deg); }
 }
 .vm-notice {
-  position: fixed; z-index: 100; pointer-events: auto; color: #f5fff9; border: 1px solid var(--notice-edge); border-radius: 16px;
+  position: fixed; z-index: 130; pointer-events: auto; color: #f5fff9; border: 1px solid var(--notice-edge); border-radius: 16px;
   background: linear-gradient(120deg, var(--notice-bg), #111a16);
   box-shadow: 0 0 28px var(--notice-glow), 0 14px 45px #0009;
   overflow: hidden; animation: vm-notice-arrive .32s ease-out;

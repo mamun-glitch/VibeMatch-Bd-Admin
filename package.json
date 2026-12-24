@@ -11,6 +11,8 @@
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
     "test:verification": "node tests/manual-verification.mjs",
+    "test:notice-dismissal": "node --import tsx tests/notice-dismissal.mjs",
+    "test:notice-dismissal-browser": "py -3 tests/notice-dismissal-browser.py",
     "test:auto-verification": "npm run build && node tests/automatic-verifier-bridge.mjs && node tests/automatic-verifier-bridge.mjs offline",
     "test:limited-lobby": "npm run build && node --import tsx tests/limited-lobby.mjs && node tests/limited-lobby-api.mjs",
     "test:advertisements": "npm run build && node --import tsx tests/advertisements.mjs && node tests/advertisements-api.mjs",

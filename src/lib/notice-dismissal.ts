@@ -1,9 +1,9 @@
 import type { VisitorNotice } from '../../shared/types';
 
 export const POPUP_LIFETIME_MS=5000;
-// Rewards are glowing top highlights, but must be transient just like normal
-// popups. Keep safety warnings and deliberately persistent admin banners manual.
-export const shouldAutoDismiss=(notice:VisitorNotice)=>notice.kind!=='warning'&&(notice.kind==='reward'||notice.placement==='popup');
+// Every non-warning notice is transient. Safety warnings remain manually
+// acknowledged, including warnings that happen to use popup placement.
+export const shouldAutoDismiss=(notice:VisitorNotice)=>notice.kind!=='warning';
 export function selectVisibleNotices(items:VisitorNotice[]){
   const top=items.find(n=>n.kind==='warning')||items.find(n=>n.placement==='top');
   const popup=items.find(n=>n.placement==='popup'&&shouldAutoDismiss(n));
