@@ -13,6 +13,7 @@
     "test:verification": "node tests/manual-verification.mjs",
     "test:notice-dismissal": "node --import tsx tests/notice-dismissal.mjs",
     "test:rate-limits": "node --import tsx tests/rate-limits.mjs",
+    "test:admin-rejection": "node --import tsx tests/admin-rejection-active.mjs",
     "test:proxy-security": "node --import tsx tests/proxy-security.mjs",
     "test:notice-dismissal-browser": "py -3 tests/notice-dismissal-browser.py",
     "test:auto-verification": "npm run build && node tests/automatic-verifier-bridge.mjs && node tests/automatic-verifier-bridge.mjs offline",

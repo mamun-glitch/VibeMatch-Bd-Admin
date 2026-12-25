@@ -132,10 +132,10 @@ export const api = {
 
   getWsTicket: () => requestJson<{ wsTicket: string }>('/api/session/ws-ticket', { method: 'POST' }),
 
-  verifySelfie: (gender: Gender, imageDataUrl: string, localScreenConsentConfirmed=false) =>
+  verifySelfie: (gender: Gender, imageDataUrl: string, turnstileToken: string, localScreenConsentConfirmed=false) =>
     requestJson<{ profile: VisitorPublicProfile; limitedLobbyAvailable?:boolean }>('/api/verify/selfie', {
       method: 'POST',
-      body: JSON.stringify({ gender, imageDataUrl, consentConfirmed: true, retentionConsentConfirmed: true, localScreenConsentConfirmed }),
+      body: JSON.stringify({ gender, imageDataUrl, consentConfirmed: true, retentionConsentConfirmed: true, localScreenConsentConfirmed, turnstileToken }),
     }),
 
   reportCallActivity:(context:{roomId?:string;friendshipId?:string})=>requestJson<{ok:boolean}>('/api/calls/activity',{method:'POST',body:JSON.stringify(context)}),
@@ -168,12 +168,12 @@ export const api = {
   reviewCallApproval: (token:string,id:string,action:'approve'|'deny'|'revoke') => requestJson<{request:AdminCallApplication}>('/api/admin/call-approvals/'+encodeURIComponent(id),{method:'PATCH',headers:{Authorization:'Bearer '+token},body:JSON.stringify({action})}),
   setVerificationPresence:(token:string,tab:string,active:boolean,signal?:AbortSignal)=>requestJson<import('../../shared/types').VerificationEngineStatus>('/api/admin/verification-presence',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({tab,active}),signal}),
   updateVibeProfile:(value:{avatar:Avatar;interests:Interest[]})=>requestJson<{profile:VisitorPublicProfile}>('/api/profile/vibe',{method:'PATCH',body:JSON.stringify(value)}),
-  getVerificationStatus: () => requestJson<{ profile: VisitorPublicProfile; automaticVerificationAvailable?:boolean; limitedLobbyAvailable?:boolean }>('/api/verify/status'),
+  getVerificationStatus: () => requestJson<{ profile: VisitorPublicProfile; automaticVerificationAvailable?:boolean; limitedLobbyAvailable?:boolean; turnstileSiteKey?:string }>('/api/verify/status'),
   getLimitedLobby:(signal?:AbortSignal)=>requestJson<import("../../shared/limited-lobby").LobbySnapshot>("/api/lobby",{signal}),
   sendLobbyPhrase:(phraseId:string,signal?:AbortSignal)=>requestJson<import("../../shared/limited-lobby").LobbySnapshot>("/api/lobby/messages",{method:"POST",body:JSON.stringify({phraseId,acceptedRules:true}),signal}),
   startAutomaticVerification:()=>requestJson<{url:string}>('/api/verify/assurance/start',{method:'POST',body:JSON.stringify({consent:true})}),
 
-  reviewVerification: (idToken: string, visitorId: string, payload: { requestId: string; action: 'approve' | 'reject'; ageAssuranceConfirmed: boolean; reason: string; displayName?: string; gender?: Gender }) =>
+  reviewVerification: (idToken: string, visitorId: string, payload: { requestId: string; action: 'approve' | 'reject'; ageAssuranceConfirmed: boolean; reason: string; displayName?: string; gender?: Gender; rejectionReason?: import('../../shared/types').SelfieRejectionReason }) =>
     requestJson<{ profile: VisitorPublicProfile }>(`/api/admin/verifications/${encodeURIComponent(visitorId)}`, {
       method: 'PATCH', headers: { Authorization: `Bearer ${idToken}` }, body: JSON.stringify(payload),
     }),

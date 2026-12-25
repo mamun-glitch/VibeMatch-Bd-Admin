@@ -23,6 +23,7 @@ import type {
   FriendSummary,
   VisitorPublicProfile,
 } from '../shared/types';
+const hasTextAccess=(profile:VisitorPublicProfile)=>profile.provisionalChatAllowed||(profile.verified&&profile.verificationStatus==='approved');
 import { AdminDashboard } from './components/AdminDashboard';
 import {
   ConversationWorkspace,
@@ -121,6 +122,7 @@ function AppContent() {
   const [unreadFriends, setUnreadFriends] = useState<Record<string, boolean>>({});
   const [friendSendErrors,setFriendSendErrors] = useState<Record<string,string>>({});
   const currentFriendView = useRef<{view:AppView;selected:string|null;visitorId:string|null;roomId:string|null}>({view:'landing',selected:null,visitorId:null,roomId:null});
+  const lastRoomId = useRef<string|null>(null);
   useEffect(() => {
     currentFriendView.current = {view,selected:selectedFriendshipId,visitorId:profile?.visitorId||null,roomId};
     if (view==='friends' && selectedFriendshipId) setUnreadFriends(prev => prev[selectedFriendshipId] ? {...prev,[selectedFriendshipId]:false} : prev);
@@ -278,13 +280,13 @@ function AppContent() {
               const updated = data.profile as VisitorPublicProfile;
               setProfile(updated);
               setSuspensionBanner(updated.banned ? updated.banReason || 'Your visitor session is suspended.' : null);
-              if(updated.banned || !updated.verified || updated.trustScore < 40) { setActiveRoomCall(null); setActiveFriendCall(null); }
-              if(!updated.verified || updated.verificationStatus !== 'approved') {
+              if(updated.banned || (!updated.verified && !updated.provisionalChatAllowed) || updated.trustScore < 40) { setActiveRoomCall(null); setActiveFriendCall(null); }
+              if(!hasTextAccess(updated)) {
                 pendingQueueModeRef.current=null;
                 setMatchStatus('idle');setRoomId(null);setPeer(null);setFriends([]);setFriendTyping({});setSelectedFriendshipId(null);setUnreadFriends({});setFriendSendErrors({});seenFriendMessages.current.clear();setMessages([]);setMessagesByFriendship({});setIncomingCall(null);setOutgoingRoomCall(null);setOutgoingFriendCall(null);setIncomingRoomCall(null);
                 setView(prev=>prev==='chat'||prev==='friends'?'verify':prev);
               }
-              if(updated.verified && updated.verificationStatus==='approved') void api.getFriends().then(r=>{if(!cancelled&&!removedRef.current)setFriends(r.friends);}).catch(()=>undefined);
+              if(hasTextAccess(updated)) void api.getFriends().then(r=>{if(!cancelled&&!removedRef.current)setFriends(r.friends);}).catch(()=>undefined);
             } else if(type==='display:refresh'){
               window.dispatchEvent(new Event('vibedisplay:refresh'));
             } else if(type==='watch:update'){
@@ -296,7 +298,8 @@ function AppContent() {
             } else if(type==='support:update'){
               setSupportUpdate(n=>n+1);setNoticeUpdate(n=>n+1);
             } else if(type==='chat:feedback'){
-              if((data.prompt as ChatFeedbackPrompt|undefined)?.id)addFeedback([data.prompt as ChatFeedbackPrompt]);
+              const prompt=data.prompt as ChatFeedbackPrompt|undefined;
+              if(prompt?.id&&(!currentFriendView.current.roomId||prompt.roomId===currentFriendView.current.roomId))addFeedback([prompt]);
             } else if (type === 'visitor:renamed') {
               const id = String(data.visitorId || '');
               const name = String(data.displayHandle || '');
@@ -318,6 +321,9 @@ function AppContent() {
               playVibeSound('match');
               setLiveReviewEvent(null);
               const matchedRoomId = String(data.roomId);
+              if(currentFriendView.current.roomId&&currentFriendView.current.roomId!==matchedRoomId)return;
+              if(!currentFriendView.current.roomId&&lastRoomId.current===matchedRoomId)return;
+              lastRoomId.current=matchedRoomId;
               const matchedMode = (data.mode as ChatMode) || 'text';
               const matchedInitiator = Boolean(data.initiator);
               setWsError(null);
@@ -338,6 +344,8 @@ function AppContent() {
               setOutgoingRoomCall(null);
               setActiveRoomCall(null);
             } else if (type === 'room:ended') {
+              const endedRoomId=String(data.roomId||'');
+              if(endedRoomId&&lastRoomId.current!==endedRoomId)return;
               setMatchStatus('ended');
               setEndedReason(String(data.reason || 'disconnected'));
               setRoomId(null);
@@ -357,6 +365,7 @@ function AppContent() {
               setMessages(prev=>prev.map(m=>m.roomId===data.roomId&&ids.has(m.id)?{...m,receipt:latestReceipt(m.receipt,stage)}:m));
             } else if (type === 'chat:message') {
               const incoming = data.message as ChatMessage;
+              if(incoming.roomId!==currentFriendView.current.roomId)return;
               if(currentFriendView.current.visitorId&&incoming.senderId!==currentFriendView.current.visitorId){
                 playVibeSound('message');
                 sendWs({type:'chat:receipt',roomId:incoming.roomId,ids:[incoming.id],stage:'delivered'});
@@ -610,7 +619,7 @@ function AppContent() {
   }, []);
 
   useEffect(()=>{
-    if(profile && (!profile.verified || profile.verificationStatus!=='approved') && (view==='friends'||view==='chat'))setView('verify');
+    if(profile && !hasTextAccess(profile) && (view==='friends'||view==='chat'))setView('verify');
   },[profile,view]);
 
   useEffect(()=>{
@@ -627,7 +636,7 @@ function AppContent() {
     if(removedRef.current&&target!=='landing'){setView('landing');return;}
     if((target==='friends'||target==='chat'||target==='verify')&&!profile)return;
     if(profile?.banned&&target!=='landing')return;
-    if ((target === 'friends'||target==='chat') && (!profile?.verified||profile.verificationStatus!=='approved')) target = 'verify';
+    if ((target === 'friends'||target==='chat') && (!profile||!hasTextAccess(profile))) target = 'verify';
     setView(target);
     const nextPath = '/';
     if (window.location.pathname !== nextPath) {
@@ -648,7 +657,7 @@ function AppContent() {
     if (window.location.pathname !== '/') {
       window.history.pushState({}, '', '/');
     }
-    if (!profile?.verified || profile.verificationStatus!=='approved') {
+    if (!profile||!hasTextAccess(profile)) {
       setView('verify');
     } else {
       setView('chat');
@@ -659,7 +668,7 @@ function AppContent() {
   const enterChatAfterVerification=(updatedProfile:VisitorPublicProfile)=>{
     if(removedRef.current)return;
     setProfile(updatedProfile);
-    if(!updatedProfile.verified||updatedProfile.verificationStatus!=='approved'){setView('verify');return;}
+    if(!hasTextAccess(updatedProfile)){setView('verify');return;}
     setSelectedMode('text');
     setView('chat');
   };
@@ -752,7 +761,7 @@ function AppContent() {
         </div>
       )}
 
-      {view!=='friends' && view!=='admin' && profile?.verified && profile.verificationStatus==='approved' && !profile.banned && !sessionRemoved && unreadFriend && (
+      {view!=='friends' && view!=='admin' && profile && hasTextAccess(profile) && !profile.banned && !sessionRemoved && unreadFriend && (
         <div className="border-b border-emerald-500/30 bg-[var(--color-brand-soft)] px-4 py-3">
           <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
             <span className="text-sm text-[var(--color-ink)]">New message from <strong>{unreadFriend.displayHandle}</strong></span>
@@ -783,7 +792,7 @@ function AppContent() {
 
       {privacyOpen&&view!=='landing'&&view!=='admin'&&profile?.textReviewConsentAccepted&&<AuditPolicyStatus onClose={()=>setPrivacyOpen(false)} onWithdraw={p=>{setPrivacyOpen(false);pendingQueueModeRef.current=null;setProfile(p);}}/>}
       {view === 'chat' && profile && (
-        (profile.verified && profile.verificationStatus==='approved') ? (
+        hasTextAccess(profile) ? (
           !profile.textReviewConsentAccepted ? <AuditConsent onAccepted={setProfile} onDecline={()=>handleNavigate('landing')}/> : <ConversationWorkspace
             profile={profile}
             wsConnected={wsConnected}
@@ -863,7 +872,7 @@ function AppContent() {
                 setActiveRoomCall(null);
               }
             }}
-            onSendMessage={(text) => sendWs({ type: 'chat:send', text, clientMessageId: `c_${Date.now()}` })}
+            onSendMessage={(text) => sendWs({ type: 'chat:send', roomId, text, clientMessageId: `c_${Date.now()}` })}
             onTyping={(isTyping) => sendWs({ type: 'room:typing', isTyping })}
             onEditProfile={()=>setPreferences('profile')}
             onAddFriend={() => sendWs({ type: 'friend:request' })}
@@ -879,7 +888,7 @@ function AppContent() {
         )
       )}
 
-      {view === 'friends' && profile?.verified && profile.verificationStatus==='approved' && (
+      {view === 'friends' && profile && hasTextAccess(profile) && (
         <FriendsDashboard
           profile={profile}
           friends={friends}

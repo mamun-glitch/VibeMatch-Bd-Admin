@@ -1,7 +1,7 @@
 import {AVATARS,INTERESTS,DEFAULT_AVATAR,advanceReceipts,selectInterestPeer,sharedInterests} from './shared/experience';
 import {DisplayMonitor} from './server/display-monitor';
 import {DISPLAY_SOURCES,type DisplayItem} from './shared/display-monitor';
-import type {VisitorNotice,AdminSupportMessage} from './shared/types';
+import {SELFIE_REJECTION_REASONS,type VisitorNotice,type AdminSupportMessage} from './shared/types';
 import {VibePlay,GameError} from './server/vibeplay';
 import {VibeWatch,WatchError} from './server/vibewatch';
 import {WATCH_MAX_SECONDS,YOUTUBE_VIDEO_ID,type WatchAction} from './shared/vibewatch';
@@ -18,6 +18,7 @@ import { ReviewPresence, autoReviewAllowed, assuranceConfigured, screenEnabled, 
 import { recordReciprocalText, recordConnectedHeartbeat, durationProgress, TRUST_DURATION_MS, type TextActivity, type CallActivity } from './server/trust-rewards.ts';
 import {RateLimiter,CHAT_MESSAGE_LIMIT,WS_EVENT_LIMIT,REPORT_SUBMISSION_LIMIT,POLL_PER_VISITOR_LIMIT,POLL_PER_NETWORK_LIMIT} from './server/rate-limit.ts';
 import {createTrustedProxy} from './server/proxy.ts';
+import {validateTurnstileToken} from './server/turnstile.ts';
 import { TEXT_REVIEW_POLICY_VERSION } from './shared/types.ts';
 import { GENDER_OPTIONS } from './shared/types.ts';
 import cookieParser from 'cookie-parser';
@@ -69,10 +70,16 @@ const serverBootId=generateId('boot');
 const restartAvailable=process.env.VIBEMATCH_RESTART_SUPERVISED==='1';
 const isProd = process.env.NODE_ENV === 'production';
 const trustedProxy=createTrustedProxy(process.env.TRUSTED_PROXY_CIDRS||'');
+const turnstileSiteKey=process.env.TURNSTILE_SITE_KEY?.trim()||process.env.CLOUDFLARE_TURNSTILE_SITE_KEY?.trim()||'';
+const turnstileSecret=process.env.TURNSTILE_SECRET_KEY?.trim()||process.env.CLOUDFLARE_TURNSTILE_SECRET_KEY?.trim()||'';
+const turnstileConfigured=()=>Boolean(turnstileSiteKey&&turnstileSecret);
 if(isProd && (!process.env.VISITOR_SESSION_SECRET || process.env.VISITOR_SESSION_SECRET.length < 24 || !process.env.ADMIN_ALLOWED_EMAILS)) throw new Error('Production requires stable VISITOR_SESSION_SECRET (24+ characters) and ADMIN_ALLOWED_EMAILS.');
 function modeAllowed(mode:ChatMode, id:string):boolean {
   const v=store.getVisitor(id);
-  if(!v||!v.verified||v.verificationStatus!=='approved'||v.verificationHold||store.isVisitorBanned(id).banned||platformClosed(store.getConfig()))return false;
+  if(!v||v.verificationHold||store.isVisitorBanned(id).banned||platformClosed(store.getConfig()))return false;
+  const approved=v.verified&&v.verificationStatus==='approved';
+  const provisional=mode==='text'&&v.provisionalChatAllowed===true&&v.verificationStatus==='pending';
+  if(!approved&&!provisional)return false;
   if(store.getTrustScore(id)<40)return false;
   if(store.getConfig().textChatDisabled)return false;
   if(mode==='text')return true;
@@ -80,7 +87,7 @@ function modeAllowed(mode:ChatMode, id:string):boolean {
   if(mode==='voice')return store.getConfig().voiceCallsEnabled;
   return process.env.VIDEO_SAFETY_READY==='true' && store.getConfig().videoCallsEnabled && store.getTrustScore(id)>=80;
 }
-function pairCallAllowed(a:string,b:string,mode:CallMode):boolean {return modeAllowed(mode,a)&&modeAllowed(mode,b)&&store.isCallApproved(a,b,mode);}
+function pairCallAllowed(a:string,b:string,mode:CallMode,sessionId?:string):boolean {return modeAllowed(mode,a)&&modeAllowed(mode,b)&&store.isCallApproved(a,b,mode,sessionId);}
 const rateLimiter=new RateLimiter();
 function withinRate(key:string,limit:number,windowMs:number){return rateLimiter.within(key,limit,windowMs);}
 setInterval(()=>rateLimiter.prune(),60000).unref();
@@ -145,7 +152,7 @@ const friendChatHistory = new Map<string, Map<string, string[]>>(); // friendshi
 const activeFriendCalls = new Map<string, ManagedCall & {friendshipId:string}>();
 const activeRoomCalls = new Map<string, ManagedCall>();
 
-type ManagedCall = {callerId:string;calleeId:string;mode:'voice'|'video';accepted:boolean;createdAt:number;acceptedAt?:number;relayReady?:Set<string>;activity?:CallActivity;rewardChecked?:boolean};
+type ManagedCall = {callerId:string;calleeId:string;mode:'voice'|'video';accepted:boolean;createdAt:number;acceptedAt?:number;relayReady?:Set<string>;activity?:CallActivity;rewardChecked?:boolean;sessionId?:string};
 type RelayCredentials = Awaited<ReturnType<typeof getTurnCredentials>>;
 type CredentialSlot = {promise:Promise<RelayCredentials>;expiresAt:number;revoking:boolean;retryAt:number};
 const issuedCredentials = new Map<ManagedCall,Map<string,CredentialSlot>>();
@@ -201,7 +208,7 @@ function enforceMediaPolicy(){
   }
   const calls=allCalls();
   for(const c of calls){
-    if(!pairCallAllowed(c.callerId,c.calleeId,c.mode)||
+    if(!pairCallAllowed(c.callerId,c.calleeId,c.mode,c.sessionId)||
        calls.length>config.maxConcurrentCalls||Date.now()-c.createdAt>config.maxCallMinutes*60000){
       endCallsFor(c.callerId);
     }
@@ -379,7 +386,7 @@ function toPublicProfile(v: StoredVisitor): VisitorPublicProfile {
     voiceAvailable: modeAllowed('voice',v.visitorId),
     videoAvailable: modeAllowed('video',v.visitorId),
     verificationReason: ['rejected','reupload_required'].includes(v.verificationStatus || '') ? v.verificationNote : null,
-    provisionalChatAllowed: false,
+    provisionalChatAllowed: v.provisionalChatAllowed===true&&v.verificationStatus==='pending'&&!v.verificationHold&&!ban.banned,
     reuploadKeepsText: false,
     online: (clients.get(v.visitorId)?.size || 0) > 0,
     banned: ban.banned,
@@ -886,11 +893,19 @@ async function startServer() {
       consentConfirmed: z.literal(true),
       retentionConsentConfirmed: z.literal(true),
       localScreenConsentConfirmed:z.boolean().optional(),
+      turnstileToken:z.string().min(1).max(2048),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: 'Please select your gender, confirm eligibility and selfie retention consent, and capture a live selfie.' });
       return;
+    }
+    if(!turnstileConfigured()){res.status(503).json({error:'Human verification is temporarily unavailable.'});return;}
+    try{
+      const result=await validateTurnstileToken(parsed.data.turnstileToken,turnstileSecret,visitorNetworkIp(req));
+      if(!result.success){res.status(403).json({error:'Human verification failed. Please try again.'});return;}
+    }catch{
+      res.status(503).json({error:'Human verification is temporarily unavailable. Please retry.'});return;
     }
 
     const img = getValidatedBase64Image(parsed.data.imageDataUrl);
@@ -999,7 +1014,7 @@ async function startServer() {
       return;
     }
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({ profile: toPublicProfile(visitor), automaticVerificationAvailable:bridgeEnabled()&&eligibility(visitor), limitedLobbyAvailable:lobbyAllowed(visitor) });
+    res.json({ profile: toPublicProfile(visitor), automaticVerificationAvailable:bridgeEnabled()&&eligibility(visitor), limitedLobbyAvailable:lobbyAllowed(visitor), turnstileSiteKey:turnstileConfigured()?turnstileSiteKey:undefined });
   });
 
   function callPeer(id:string,context:{roomId?:string;friendshipId?:string}):string|null{
@@ -1100,16 +1115,16 @@ async function startServer() {
       callMs:acceptedCall?(acceptedCall.activity?.activeMs??0):undefined,
       checked,awardedPoints:awarded?(awarded.appliedDelta??awarded.delta):undefined
     });
-    const p=store.getCallPair(id,peerId);
+    const p=store.getCallPair(id,peerId,context.roomId);
     const exchanges=p?.exchanges??0,own=exchanges+(p?.pendingSender===id?1:0),other=exchanges+(p?.pendingSender===peerId?1:0);
     return {durationReward,totalMessages:exchanges,ownMessages:own,peerMessages:other,enoughMessages:exchanges>=40,
-      eligible:store.isPairReady(id,peerId,'voice'),
-      videoEligible:store.isPairReady(id,peerId,'video')&&process.env.VIDEO_SAFETY_READY==='true',
+      eligible:store.isPairReady(id,peerId,'voice',context.roomId),
+      videoEligible:store.isPairReady(id,peerId,'video',context.roomId)&&process.env.VIDEO_SAFETY_READY==='true',
       ownTrustScore:store.getTrustScore(id),
       videoTrustReady:store.getTrustScore(id)>=80&&store.getTrustScore(peerId)>=80,
       videoSafetyReady:process.env.VIDEO_SAFETY_READY==='true',
-      voice:{status:p?.voice?.status||'none',canCall:pairCallAllowed(id,peerId,'voice')},
-      video:{status:p?.video?.status||'none',canCall:pairCallAllowed(id,peerId,'video')}};
+      voice:{status:p?.voice?.status||'none',canCall:pairCallAllowed(id,peerId,'voice',context.roomId)},
+      video:{status:p?.video?.status||'none',canCall:pairCallAllowed(id,peerId,'video',context.roomId)}};
   }
   const pairContextSchema=z.object({roomId:z.string().max(80).optional(),friendshipId:z.string().max(80).optional()});
   app.get('/api/calls/approval',(req,res)=>{
@@ -1124,10 +1139,10 @@ async function startServer() {
     if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
     if(!context.success){res.status(400).json({error:'Choose a call mode.'});return;}
     const peer=callPeer(id,context.data);
-    if(!peer || !store.isPairReady(id,peer,context.data.mode)){res.status(403).json({error:'Both visitors must be verified and complete 40 two-way text exchanges (one accepted message each per exchange) before applying. Audio requires trust 40; video requires trust 80 for both members.'});return;}
+    if(!peer || !store.isPairReady(id,peer,context.data.mode,context.data.roomId)){res.status(403).json({error:'Both visitors must be verified and complete 40 two-way text exchanges (one accepted message each per exchange) before applying. Audio requires trust 40; video requires trust 80 for both members.'});return;}
     if(context.data.mode==='video'&&process.env.VIDEO_SAFETY_READY!=='true'){res.status(403).json({error:'Video applications are disabled for safety.'});return;}
     if(!withinRate('call-application:'+id,6,600000)){res.status(429).json({error:'Please wait before submitting another application.'});return;}
-    const request=store.requestCallAccess(id,peer,context.data.mode);
+    const request=store.requestCallAccess(id,peer,context.data.mode,context.data.roomId);
     if(!request){res.status(409).json({error:'Could not apply for this pair.'});return;}
     res.setHeader('Cache-Control','private, no-store');res.status(201).json({access:callAccessView(id,peer,context.data)});
   });
@@ -1153,14 +1168,14 @@ async function startServer() {
     const parsed=z.object({roomId:z.string().max(80).optional(),friendshipId:z.string().max(80).optional()}).safeParse(req.body);
     if(!id||!parsed.success){res.status(401).json({error:'Authorized call required.'});return;}
     const call=parsed.data.roomId ? activeRoomCalls.get(parsed.data.roomId) : parsed.data.friendshipId ? activeFriendCalls.get(parsed.data.friendshipId) : undefined;
-    if(!call?.accepted || Date.now()-call.createdAt>=store.getConfig().maxCallMinutes*60000 || (call.callerId!==id && call.calleeId!==id) || !pairCallAllowed(call.callerId,call.calleeId,call.mode) || store.isBlockedEitherWay(call.callerId,call.calleeId)){
+    if(!call?.accepted || Date.now()-call.createdAt>=store.getConfig().maxCallMinutes*60000 || (call.callerId!==id && call.calleeId!==id) || !pairCallAllowed(call.callerId,call.calleeId,call.mode,call.sessionId) || store.isBlockedEitherWay(call.callerId,call.calleeId)){
       res.status(403).json({error:'No accepted eligible call.'});return;
     }
     if(!withinRate('turn:'+id,8,60000)){res.status(429).json({error:'Please wait before reconnecting.'});return;}
     try{
       res.setHeader('Cache-Control','private, no-store');
       const relay=await getCallRelay(call,id);
-      if(!callIsCurrent(call)||!pairCallAllowed(call.callerId,call.calleeId,call.mode)){
+      if(!callIsCurrent(call)||!pairCallAllowed(call.callerId,call.calleeId,call.mode,call.sessionId)){
         revokeInactiveCredentials();
         res.status(403).json({error:'Call or budget authorization expired.'});return;
       }
@@ -1174,7 +1189,7 @@ async function startServer() {
     if(!id||!p.success||(!p.data.roomId===!p.data.friendshipId)){res.status(400).json({error:'Active call required.'});return;}
     const friend=!!p.data.friendshipId,key=p.data.roomId||p.data.friendshipId!;
     const call=friend?activeFriendCalls.get(key):activeRoomCalls.get(key);
-    if(!call?.accepted||!call.relayReady?.has(id)||![call.callerId,call.calleeId].includes(id)||!pairCallAllowed(call.callerId,call.calleeId,call.mode)||store.isBlockedEitherWay(call.callerId,call.calleeId)){res.status(403).json({error:'Active eligible relay call required.'});return;}
+    if(!call?.accepted||!call.relayReady?.has(id)||![call.callerId,call.calleeId].includes(id)||!pairCallAllowed(call.callerId,call.calleeId,call.mode,call.sessionId)||store.isBlockedEitherWay(call.callerId,call.calleeId)){res.status(403).json({error:'Active eligible relay call required.'});return;}
     if(!withinRate('call-activity:'+id,18,60000)){res.status(429).json({error:'Please wait.'});return;}
     if(call.relayReady.size===2){
       const activity=call.activity||(call.activity={lastSeen:new Map(),activeMs:0});
@@ -1774,6 +1789,7 @@ async function startServer() {
       displayName: z.string().max(100).optional(),
       gender: z.enum(GENDER_OPTIONS).optional(),
       reason: z.string().trim().max(500).default(''),
+      rejectionReason:z.enum(SELFIE_REJECTION_REASONS).optional(),
     }).safeParse(req.body);
     if (!parsed.success || (parsed.data.action === 'approve' && parsed.data.ageAssuranceConfirmed !== true) ||
         (parsed.data.action === 'reject' && parsed.data.reason.length < 3)) {
@@ -1783,13 +1799,15 @@ async function startServer() {
     const admin = (req as Request & { adminUser?: VerifiedAdmin }).adminUser;
     if (!admin) { res.status(401).json({error:'Administrator required.'}); return; }
     const id = String(req.params.visitorId);
-    if (parsed.data.action === 'approve') {
-      if (!parsed.data.displayName || !isValidDisplayName(parsed.data.displayName)) {res.status(400).json({error:'Assign a public nickname of 2–32 characters before approval.'});return;}
-      if (!store.isDisplayNameAvailable(id, parsed.data.displayName)) {res.status(409).json({error:'This nickname is already used by another verified visitor.'});return;}
+    if (parsed.data.action === 'approve' && parsed.data.displayName && !isValidDisplayName(parsed.data.displayName)) {
+      res.status(400).json({error:'Enter a valid public nickname.'});return;
+    }
+    if (parsed.data.action === 'approve' && parsed.data.displayName && !store.isDisplayNameAvailable(id, parsed.data.displayName)) {
+      res.status(409).json({error:'This nickname is already used by another verified visitor.'});return;
     }
     const wasVerified=store.getVisitor(id)?.verified;
     let updated: StoredVisitor | null;
-    try { updated = store.reviewManualVerification(String(req.params.visitorId), parsed.data.requestId, parsed.data.action, parsed.data.reason, admin.uid, parsed.data.displayName,parsed.data.gender); }
+    try { updated = store.reviewManualVerification(String(req.params.visitorId), parsed.data.requestId, parsed.data.action, parsed.data.reason, admin.uid, parsed.data.displayName,parsed.data.gender,parsed.data.rejectionReason); }
     catch { res.status(500).json({error:'Could not complete the review. Please retry.'}); return; }
     if (!updated) {
       res.status(409).json({ error: 'This submission is no longer pending, the photo is unavailable, or the account is restricted. Refresh the queue.' });
@@ -2301,6 +2319,7 @@ async function startServer() {
         if (!text) return;
         const roomId = userRoom.get(visitorId);
         if (!roomId) return;
+        if (typeof msg.roomId==='string' && msg.roomId!==roomId) return;
         const room = rooms.get(roomId);
         if (!room) return;
 
@@ -2327,7 +2346,7 @@ async function startServer() {
           customRules: store.getCustomRules(),
         });
 
-        if(rooms.get(roomId)!==room || !modeAllowed(room.mode,visitorId) || !modeAllowed(room.mode,peerId) || store.getVisitor(peerId)?.verified!==visitor.verified) return;
+        if(rooms.get(roomId)!==room || !modeAllowed(room.mode,visitorId) || !modeAllowed(room.mode,peerId)) return;
 
         // Push raw attempt into sliding window so multi-message evasions are always caught
         recent.push(text);
@@ -2400,7 +2419,7 @@ async function startServer() {
           }
           if (room.messages.length > 200) room.messages.shift();
           store.recordMessageSent(visitorId);
-          store.recordPairText(visitorId,peerId);
+          store.recordPairText(visitorId,peerId,roomId);
           if(recordReciprocalText(room.activity,visitorId))rewardRoom(room);
 
           sendToVisitor(visitorId, { type: 'chat:message', message: chatMessage, clientMessageId: msg.clientMessageId || null });
@@ -2464,7 +2483,7 @@ async function startServer() {
           return;
         }
 
-        if(!visitor.verified || !modeAllowed('text',peerId) || store.isBlockedEitherWay(visitorId,peerId)){unavailable('Friend is currently unavailable.');return;}
+        if(!modeAllowed('text',visitorId) || !modeAllowed('text',peerId) || store.isBlockedEitherWay(visitorId,peerId)){unavailable('Friend is currently unavailable.');return;}
         if(!isVisitorOnline(peerId)){unavailable('Your friend is offline. Please try again when they return.');return;}
         if (!friendChatHistory.has(friendshipId)) friendChatHistory.set(friendshipId, new Map());
         const fHist = friendChatHistory.get(friendshipId)!;
@@ -2592,9 +2611,9 @@ async function startServer() {
         if (!room) return;
         const mode = msg.mode === 'video' ? 'video' : 'voice';
         const peerId = room.userA === visitorId ? room.userB : room.userA;
-        if(!pairCallAllowed(visitorId,peerId,mode)||store.isBlockedEitherWay(visitorId,peerId)||activeRoomCalls.has(roomId)||!canInvite(visitorId,peerId)||!withinRate('invite:'+visitorId,8,60000)){
+        if(!pairCallAllowed(visitorId,peerId,mode,roomId)||store.isBlockedEitherWay(visitorId,peerId)||activeRoomCalls.has(roomId)||!canInvite(visitorId,peerId)||!withinRate('invite:'+visitorId,8,60000)){
           sendToVisitor(visitorId,{type:'room_call:unavailable',roomId,reason:'Call unavailable for this pair.'});return;}
-        activeRoomCalls.set(roomId, { callerId: visitorId, calleeId: peerId, mode,accepted:false,createdAt:Date.now() });
+        activeRoomCalls.set(roomId, { callerId: visitorId, calleeId: peerId, mode,accepted:false,createdAt:Date.now(),sessionId:roomId });
         sendToVisitor(visitorId, { type: 'room_call:ringing', roomId, mode });
         sendToVisitor(peerId, {
           type: 'room_call:incoming',
@@ -2615,7 +2634,7 @@ async function startServer() {
         const call = activeRoomCalls.get(roomId);
 
         if (type === 'room_call:accept' && call) {
-          if(call.calleeId!==visitorId||call.accepted||Date.now()-call.createdAt>60000||!pairCallAllowed(visitorId,call.callerId,call.mode)||store.isBlockedEitherWay(visitorId,call.callerId))return;
+          if(call.calleeId!==visitorId||call.accepted||Date.now()-call.createdAt>60000||!pairCallAllowed(visitorId,call.callerId,call.mode,call.sessionId)||store.isBlockedEitherWay(visitorId,call.callerId))return;
           call.accepted=true;call.acceptedAt=Date.now();
           sendToVisitor(call.callerId, { type: 'room_call:accepted', roomId, mode: call.mode });
           sendToVisitor(call.calleeId, { type: 'room_call:ready', roomId, mode: call.mode });
@@ -2646,7 +2665,7 @@ async function startServer() {
 
         const active=targetRoomId?activeRoomCalls.get(targetRoomId):activeFriendCalls.get(targetFriendshipId);
         if (peerId && active?.accepted && [active.callerId,active.calleeId].includes(visitorId) && [active.callerId,active.calleeId].includes(peerId) &&
-          pairCallAllowed(visitorId,peerId,active.mode) && !store.isBlockedEitherWay(visitorId,peerId)) {
+          pairCallAllowed(visitorId,peerId,active.mode,active.sessionId) && !store.isBlockedEitherWay(visitorId,peerId)) {
           // Relay-only: never forward host or server-reflexive candidates supplied by a client.
           if(type==='rtc:ice-candidate' && (!msg.payload || !/ typ relay(?: |$)/.test(String((msg.payload as {candidate?:string}).candidate||''))))return;
           if(type==='rtc:offer'||type==='rtc:answer'){

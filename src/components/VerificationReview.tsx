@@ -1,4 +1,4 @@
-import { GENDER_OPTIONS, genderLabel, type Gender } from '../../shared/types';
+import { GENDER_OPTIONS, SELFIE_REJECTION_REASONS, genderLabel, type Gender, type SelfieRejectionReason } from '../../shared/types';
 import { Camera, CheckCircle2, Clock3, Loader2, MessageSquare, X, XCircle } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { User } from 'firebase/auth';
@@ -17,6 +17,7 @@ export function VerificationReview({ requests, user, onReviewed, onMessage }: { 
   const [loadingPhoto, setLoadingPhoto] = useState(false);
   const [ageChecked, setAgeChecked] = useState(false);
   const [reason, setReason] = useState('');
+  const [rejectionReason,setRejectionReason]=useState<SelfieRejectionReason>('Blurry Image');
   const [gender,setGender]=useState<Gender>('prefer_not_to_say');
   const [displayName, setDisplayName] = useState('');
   const [busy, setBusy] = useState(false);
@@ -39,6 +40,7 @@ export function VerificationReview({ requests, user, onReviewed, onMessage }: { 
     setLoadingPhoto(true);
     setAgeChecked(false);
     setReason('');
+    setRejectionReason('Blurry Image');
     setDisplayName('');
     setGender(selection?.gender||'prefer_not_to_say');
     setError('');
@@ -56,13 +58,13 @@ export function VerificationReview({ requests, user, onReviewed, onMessage }: { 
   }, [selectedId, selectedRequestId, user]);
 
   const decide = async (action: 'approve' | 'reject') => {
-    if (!selected || !canReview || busy || (action === 'approve' && (!photo || !ageChecked || !isValidDisplayName(displayName))) || (action === 'reject' && reason.trim().length < 3)) return;
+    if (!selected || !canReview || busy || (action === 'approve' && (!photo || !ageChecked || (displayName.trim()&&!isValidDisplayName(displayName)))) || (action === 'reject' && reason.trim().length < 3)) return;
     setBusy(true);
     setError('');
     try {
       const result = await api.reviewVerification(await user.getIdToken(), selected.visitorId, {
         requestId: selected.requestId, action, ageAssuranceConfirmed: ageChecked, reason: reason.trim(),
-        ...(action === 'approve' ? {displayName:normalizeDisplayName(displayName),gender} : {}),
+        ...(action === 'approve' ? {displayName:displayName.trim()?normalizeDisplayName(displayName):undefined,gender} : {rejectionReason}),
       });
       setNotice(`${action === 'approve' ? result.profile.displayHandle : selected.displayHandle}: ${action === 'approve' ? 'approved with public nickname' : 'rejected'}.`);
       setSelected(null);
@@ -106,7 +108,7 @@ export function VerificationReview({ requests, user, onReviewed, onMessage }: { 
         <div className="border-b border-[var(--color-line)] p-4 font-semibold text-[var(--color-ink)]">Recent decisions</div>
         {past.length === 0 ? <p className="p-6 text-sm text-[var(--color-ink-muted)]">No reviewed requests yet.</p> : past.slice(0,100).map(r => (
           <div key={r.requestId} className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--color-line)] p-4 last:border-b-0">
-            <div><p className="font-semibold text-[var(--color-ink)]">{r.displayHandle}</p><p className="text-xs text-[var(--color-ink-secondary)]">{r.reviewReason} {r.reviewedAt ? ' · ' + new Date(r.reviewedAt).toLocaleString() : ''}</p></div>
+            <div><p className="font-semibold text-[var(--color-ink)]">{r.displayHandle}</p><p className="text-xs text-[var(--color-ink-secondary)]">{r.rejectionReason?`${r.rejectionReason}: `:''}{r.reviewReason} {r.reviewedAt ? ' · ' + new Date(r.reviewedAt).toLocaleString() : ''}</p></div>
             <div className="flex items-center gap-3"><span className={`text-sm font-medium capitalize ${r.status === 'approved' ? 'text-[var(--color-brand)]' : 'text-[var(--color-warn)]'}`}>{r.status==='reupload_required'?'New selfie requested':r.status==='approved'?(r.reviewMethod==='automatic'?'AI approved':'Admin approved'):r.status}</span>{r.status==='approved'&&r.hasPhoto&&<button type="button" onClick={()=>setSelected(r)} className="inline-flex items-center gap-1 rounded border border-[var(--color-line)] px-2 py-1 text-xs"><Camera className="h-4 w-4"/> Inspect selfie</button>}<button type="button" onClick={()=>onMessage(r.visitorId)} className="rounded border border-[var(--color-line)] px-2 py-1 text-xs">Message</button></div>
           </div>
         ))}
@@ -127,9 +129,9 @@ export function VerificationReview({ requests, user, onReviewed, onMessage }: { 
             {canReview&&<>
             <label className="flex items-start gap-2 text-sm font-medium text-[var(--color-ink)]"><input type="checkbox" checked={ageChecked} onChange={e => setAgeChecked(e.target.checked)} className="mt-1 accent-[var(--color-brand)]" /> I have reviewed this submission and completed the appropriate 18+ eligibility check.</label>
             <label className="block text-sm font-semibold text-[var(--color-ink)]">
-              Assign public nickname <span className="text-[var(--color-danger)]">*</span>
+              Assign public nickname <span className="text-[var(--color-ink-muted)]">(optional)</span>
               <input type="text" value={displayName} onChange={e=>setDisplayName(e.target.value)} maxLength={64} placeholder="e.g. River, Nila, নীলা" autoComplete="off" className="mt-2 w-full rounded-lg border border-[var(--color-line-strong)] bg-[var(--color-canvas)] px-3 py-3 text-sm" />
-              <span className="mt-1 block text-xs font-normal text-[var(--color-ink-muted)]">Required to approve. 2–32 characters; Bangla or English. Use a nickname, not a real identity or official role.</span>
+              <span className="mt-1 block text-xs font-normal text-[var(--color-ink-muted)]">Leave blank to keep VibeMate. 2–32 characters; Bangla or English. Use a nickname, not a real identity or official role.</span>
               {displayName.trim() && !isValidDisplayName(displayName) && <span className="mt-1 block text-xs text-[var(--color-danger)]">Enter a valid nickname without contact details or reserved role names.</span>}
             </label>
             <label className="block text-sm font-semibold">Public gender
@@ -137,10 +139,13 @@ export function VerificationReview({ requests, user, onReviewed, onMessage }: { 
               <span className="mt-1 block text-xs font-normal text-[var(--color-ink-muted)]">Confirm privately with the visitor before changing gender. If uncertain, use Prefer not to say; appearance is not proof.</span>
             </label>
             </>}
+            {canReview&&<label className="block text-xs font-semibold text-[var(--color-ink)]">Rejection reason
+              <select value={rejectionReason} onChange={e=>setRejectionReason(e.target.value as SelfieRejectionReason)} className="mt-2 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3 text-sm">{SELFIE_REJECTION_REASONS.map(reason=><option key={reason} value={reason}>{reason}</option>)}</select>
+            </label>}
             <label className="block text-xs font-semibold text-[var(--color-ink)]">{canReview?'Decision note (required to reject or request a new selfie)':'Reason for requesting a new selfie (optional unless you take action)'}<textarea maxLength={500} value={reason} onChange={e => setReason(e.target.value)} rows={2} placeholder="Explain what the visitor should do next; avoid personal details." className="mt-2 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3 text-sm" /></label>
             {error && <p role="alert" className="text-sm text-[var(--color-danger)]">{error}</p>}
             {canReview&&<div className="flex gap-2">
-              <button type="button" disabled={busy || !photo || !ageChecked || !isValidDisplayName(displayName)} onClick={() => void decide('approve')} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[var(--color-brand)] px-3 py-3 text-sm font-semibold text-white disabled:opacity-40"><CheckCircle2 className="h-4 w-4" /> Approve & assign name</button>
+              <button type="button" disabled={busy || !photo || !ageChecked || Boolean(displayName.trim()&&!isValidDisplayName(displayName))} onClick={() => void decide('approve')} className="flex flex-1 items-center justify-center gap-2 rounded-lg bg-[var(--color-brand)] px-3 py-3 text-sm font-semibold text-white disabled:opacity-40"><CheckCircle2 className="h-4 w-4" /> Approve</button>
               <button type="button" disabled={busy || reason.trim().length < 3} onClick={() => void decide('reject')} className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-[var(--color-danger)]/40 bg-[var(--color-danger-soft)] px-3 py-3 text-sm font-semibold text-[var(--color-danger)] disabled:opacity-40"><XCircle className="h-4 w-4" /> Reject</button>
             </div>}
             <button type="button" disabled={busy||reason.trim().length<3} onClick={()=>void requestReverification()} className="w-full rounded-lg border border-[var(--color-danger)]/40 px-3 py-3 text-sm font-semibold text-[var(--color-danger)] disabled:opacity-40">Require new selfie &amp; pause access</button>

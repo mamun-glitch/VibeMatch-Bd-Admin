@@ -26,6 +26,8 @@ export type VerificationMode = 'manual' | 'hybrid' | 'automatic';
 export type SelfieScreen = 'pending' | 'passed' | 'review_required' | 'unavailable';
 export interface VerificationEngineStatus {adminOnline:boolean; screenEnabled:boolean; assuranceConfigured:boolean; providerConnected?:boolean;}
 export type VerificationStatus = 'not_submitted' | 'pending' | 'approved' | 'rejected' | 'reupload_required';
+export const SELFIE_REJECTION_REASONS=['Blurry Image','Face Not Visible','Poor Lighting','Incorrect Selfie','Multiple Faces','Suspicious Image','Custom Reason'] as const;
+export type SelfieRejectionReason=typeof SELFIE_REJECTION_REASONS[number];
 
 export interface ManualVerificationRequest {
   reviewMethod?: 'automatic' | 'manual';
@@ -41,6 +43,7 @@ export interface ManualVerificationRequest {
   submittedAt: string;
   reviewedAt: string | null;
   reviewReason: string | null;
+  rejectionReason?: SelfieRejectionReason;
   hasPhoto: boolean;
 }
 

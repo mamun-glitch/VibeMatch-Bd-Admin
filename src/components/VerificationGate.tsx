@@ -7,6 +7,7 @@ import { AlertCircle, Camera, Clock3, Loader2, RefreshCw, ShieldCheck } from 'lu
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CountryInfo, Gender, VisitorPublicProfile, VerificationStatus } from '../../shared/types';
 import { api } from '../lib/api';
+import { TurnstileWidget } from './TurnstileWidget';
 
 interface VerificationGateProps {
   country: CountryInfo | null;
@@ -37,6 +38,8 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
   const [lobbyOpen,setLobbyOpen]=useState(false);
   const [startingAutomatic,setStartingAutomatic]=useState(false);
   const [policy,setPolicy]=useState("");
+  const [turnstileSiteKey,setTurnstileSiteKey]=useState('');
+  const [turnstileOpen,setTurnstileOpen]=useState(false);
   useEffect(()=>{void api.platformNotices().then(p=>setPolicy(p.supplementalPolicy)).catch(()=>{});},[]);
   const [checkingStatus, setCheckingStatus] = useState(false);
   const initialFormLoaded=useRef(false);
@@ -47,15 +50,16 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
   const refreshStatus = useCallback(async () => {
     setCheckingStatus(true);
     try {
-      const { profile, automaticVerificationAvailable, limitedLobbyAvailable } = await api.getVerificationStatus();
+      const { profile, automaticVerificationAvailable, limitedLobbyAvailable, turnstileSiteKey } = await api.getVerificationStatus();
       setAutomaticAvailable(Boolean(automaticVerificationAvailable));
       setLobbyAvailable(Boolean(limitedLobbyAvailable));
+      setTurnstileSiteKey(turnstileSiteKey||'');
       setStatus(profile.verificationStatus);
       setAuditAccepted(Boolean(profile.textReviewConsentAccepted));
       setLobbyConsent(!!profile.entryAcceptance);
       if(!initialFormLoaded.current){initialFormLoaded.current=true;if(profile.entryAcceptance&&profile.textReviewConsentAccepted){setGender(profile.entryAcceptance.gender);setLocalScreenConsent(profile.entryAcceptance.localScreenConsent);setConsent(true);}}
       setReviewReason(profile.verificationReason);
-      if (profile.verified && profile.verificationStatus==='approved') onVerifiedRef.current(profile);
+      if (profile.provisionalChatAllowed || (profile.verified && profile.verificationStatus==='approved')) onVerifiedRef.current(profile);
     } catch {
       // A temporary network/session error does not unlock the chat gate.
     } finally {
@@ -133,23 +137,30 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
     stopCamera();
   };
 
-  const handleSubmit = async () => {
+  const handleSubmit = () => {
     if (!auditAccepted || !gender || !consent || !capturedImage) return;
+    if(!turnstileSiteKey){setError('Human verification is unavailable. Please retry later.');return;}
+    setTurnstileOpen(true);
+  };
+
+  const submitWithTurnstile = useCallback(async (turnstileToken:string) => {
+    if (!auditAccepted || !gender || !consent || !capturedImage) return;
+    setTurnstileOpen(false);
     setSubmitting(true);
     setError(null);
     try {
-      const resp = await api.verifySelfie(gender, capturedImage,localScreenConsent);
+      const resp = await api.verifySelfie(gender, capturedImage,turnstileToken,localScreenConsent);
       setStatus(resp.profile.verificationStatus);
       setLobbyAvailable(Boolean(resp.limitedLobbyAvailable));
       setReviewReason(resp.profile.verificationReason);
       setCapturedImage(null);
-      if (resp.profile.verified && resp.profile.verificationStatus==='approved') onVerifiedRef.current(resp.profile);
+      if (resp.profile.provisionalChatAllowed || (resp.profile.verified && resp.profile.verificationStatus==='approved')) onVerifiedRef.current(resp.profile);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Verification failed. Please try again.');
     } finally {
       setSubmitting(false);
     }
-  };
+  },[auditAccepted,capturedImage,consent,gender,localScreenConsent]);
 
   const canVerify = Boolean(auditAccepted && gender && consent && capturedImage && !submitting && status !== 'pending' && status !== 'loading');
 
@@ -205,7 +216,7 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
       <summary className="cursor-pointer font-semibold">{t('Terms & Policy')}</summary>
       <div className="mt-3 space-y-3 text-[var(--color-ink-secondary)]">
         <p>{t("I confirm I am aged 18 or older and identify with the global Bangladeshi community. Do not share contact information, passwords, personal or financial details, external links, abusive content or arrange in-person meetings. Report or block suspicious behavior. The Limited Access lobby only allows prepared public messages; no direct messaging, custom text, photos or links. Messages are visible to the lobby and authorized administrators. The platform cannot guarantee anyone's identity or safety.")}</p>
-        <p>{t("I agree that authorized administrators may review my verification selfie and, if approved, retain it privately until my account is deleted.")} {t(VERIFICATION_PRIVACY_NOTICE)} {t("Pending requests expire after seven days. I receive a random public nickname which an administrator may change.")}</p>
+        <p>{t("I agree that authorized administrators may review my verification selfie and, if approved, retain it privately until my account is deleted.")} {t(VERIFICATION_PRIVACY_NOTICE)} {t("Pending requests expire after seven days. My default public name is VibeMate, which an administrator may change.")}</p>
         <p>{t("Authorized administrators may review new stranger text messages when a safety review is required. A visible notice appears during review, which lasts up to 10 minutes and can be stopped at any time. Review reasons and audits are recorded; earlier messages are not included. Call audio/video is not monitored or recorded. To check notification delivery, the app reports IDs and timestamps when its own alerts, announcements or ads are received and visible; this does not capture your screen or device content. Recent delivery receipts expire after 24 hours of inactivity. Camera permission is required for a new selfie. I can withdraw audit consent, which pauses stranger matching.")}</p>
         {policy&&<p className="whitespace-pre-wrap"><strong>{t("Community policy update:")}</strong> {policy}</p>}
       </div>
@@ -225,7 +236,7 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
             {t("Verify your eligibility before joining")}
           </h1>
           <p className="mt-2 text-sm text-[var(--color-ink-secondary)]">
-            {t("Submit a selfie and confirm adult eligibility. Automatic screening or an administrator will review your request before chat access.")}
+            {t("Submit a selfie and confirm adult eligibility. A successful human and selfie check grants immediate provisional text chat access; administrator review continues separately.")}
           </p>
         </div>
         <button
@@ -307,7 +318,7 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
           {(status === 'rejected' || status === 'reupload_required') && (
             <div role="alert" className="flex items-start gap-2.5 rounded-lg border border-[var(--color-danger)]/25 bg-[var(--color-danger-soft)] p-3.5 text-sm text-[var(--color-danger)]">
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-              <div><p className="font-semibold">{t('New selfie required')}</p><p className="mt-1 text-xs">{reviewReason || 'Please submit a new clear selfie for review.'}</p></div>
+              <div><p className="font-semibold">{t('Selfie Resubmission Required')}</p><p className="mt-1 text-xs">{reviewReason || 'Your selfie could not be verified. Please capture a new selfie in good lighting and ensure your face is clearly visible. Your account has not been banned.'}</p></div>
             </div>
           )}
 
@@ -346,7 +357,7 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
                   ) : (
                     <>
                       <ShieldCheck className="h-4 w-4" />
-                      <span>{t("Submit selfie for verification")}</span>
+                      <span>{t(status==='rejected'||status==='reupload_required'?'Retake & Submit Selfie':'Submit Selfie')}</span>
                     </>
                   )}
                 </button>
@@ -362,6 +373,10 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
               </button>
             )}
           </div>
+          {turnstileOpen&&turnstileSiteKey&&<div className="rounded-lg border border-[var(--color-line)] p-3">
+            <p className="mb-3 text-sm font-medium">Human verification</p>
+            <TurnstileWidget siteKey={turnstileSiteKey} onToken={token=>void submitWithTurnstile(token)} onError={message=>{setTurnstileOpen(false);setError(message);}}/>
+          </div>}
         </div>
       </div>
     </div>

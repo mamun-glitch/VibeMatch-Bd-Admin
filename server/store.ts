@@ -26,7 +26,7 @@ import type {
   ManualVerificationRequest,
   SafetyAppeal,
   TrustReview, VisitorNotice, NoticePlacement,
-  VerificationStatus, SelfieScreen,
+  VerificationStatus, SelfieScreen, SelfieRejectionReason,
   ModerationCategory,
   ModerationLogRecord,
   ModerationSeverity,
@@ -58,6 +58,8 @@ export interface StoredVisitor {
   verificationConfidence: 'high' | 'medium' | 'low' | null;
   verificationNote: string | null;
   verificationStatus?: VerificationStatus;
+  provisionalChatAllowed?: boolean;
+  verificationRejectionReason?: SelfieRejectionReason;
   verificationHold?: boolean;
   reuploadKeepsText?: boolean;
   // Hash of a superseded image to reject exact byte-for-byte reuploads; not facial recognition.
@@ -122,7 +124,7 @@ interface PersistedSchema {
   friendMessages: Record<string, FriendMessage[]>;
   supportMessages: Record<string, Array<AdminSupportMessage & { adminUid?: string;messageSessionId?:string }>>;
   visitorNotices: Record<string,Array<VisitorNotice & {messageSessionId?:string}>>;
-  callPairs: Record<string,{userA:string;userB:string;countA:number;countB:number;exchanges?:number;pendingSender?:string;voice?:CallApplication;video?:CallApplication}>;
+  callPairs: Record<string,{sessionId?:string;userA:string;userB:string;countA:number;countB:number;exchanges?:number;pendingSender?:string;voice?:CallApplication;video?:CallApplication}>;
   blocks: StoredBlock[];
   reports: ReportRecord[];
   chatFeedback: Record<string, ChatFeedbackPrompt & {visitorId:string;peerId:string;answer?:ChatFeedbackAnswer}>;
@@ -186,18 +188,6 @@ const DEFAULT_CONFIG: PlatformConfig = {
   welcomeNotice: 'Welcome to VibeMatch BD. Keep conversations respectful and never share personal contact information.',
   updatedAt: new Date().toISOString(),
 };
-
-const HANDLE_PREFIXES = [
-  'River', 'Breeze', 'Horizon', 'Padma', 'Meghna', 'Dawn', 'Monsoon', 'Cedar',
-  'Kite', 'Star', 'Verse', 'Harbor', 'Amber', 'Delta', 'Lotus', 'Echo', 'Mist',
-  'Cloud', 'Meadow', 'North', 'West', 'East', 'South', 'Quiet', 'Kind', 'Bright',
-];
-
-function generateHandle(): string {
-  const prefix = HANDLE_PREFIXES[crypto.randomInt(0, HANDLE_PREFIXES.length)];
-  const suffix = crypto.randomInt(100, 999);
-  return `${prefix} ${suffix}`;
-}
 
 export function generateId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(8).toString('hex')}`;
@@ -303,6 +293,10 @@ class DurableStore {
     // Never infer manual approval from legacy verified flags.
     for (const v of Object.values(data.visitors)) {
       if(!v.country||v.country.source==='unknown'||v.country.code==='UN')v.country={...UNKNOWN_COUNTRY};
+      if(!v.displayNameAssignedAt&&!v.displayNameAssignedBy)v.displayHandle='VibeMate';
+      const consent=v.textReviewConsentVersion===TEXT_REVIEW_POLICY_VERSION;
+      const banned=v.permanentBan||Date.parse(v.bannedUntil||'')>Date.now();
+      if(v.verificationStatus==='pending'&&v.verificationRequestId&&v.verificationPhotoRetentionConsent&&consent&&!banned)v.provisionalChatAllowed=true;
       if (v.verificationStatus === 'approved' && v.verified && v.verificationReviewedBy && v.verificationReviewedAt) {
         v.reuploadKeepsText = false;
         continue;
@@ -378,7 +372,7 @@ class DurableStore {
     this.flushSync(this.data);return rewards;
   }
   public getTrustScore(visitorId:string):number {
-    const v=this.getVisitor(visitorId); return v?.verified ? Math.max(0,Math.min(100,v.trustScore ?? 50)) : 0;
+    const v=this.getVisitor(visitorId); return v?.verified||v?.provisionalChatAllowed ? Math.max(0,Math.min(100,v.trustScore ?? 50)) : 0;
   }
   public reviewTrust(visitorId:string,delta:number,reason:string,reviewer:string):TrustReview|null {
     const v=this.getVisitor(visitorId); if(!v?.verified||v.verificationStatus!=='approved'||!Number.isInteger(delta)||delta===0||Math.abs(delta)>100||reason.trim().length<5||reason.length>500)return null;
@@ -553,7 +547,7 @@ class DurableStore {
     const now = new Date().toISOString();
     const visitor: StoredVisitor = {
       visitorId,
-      displayHandle: generateHandle(),
+      displayHandle: 'VibeMate',
       gender: null,
       country,
       verified: false,
@@ -610,14 +604,13 @@ class DurableStore {
     const v = this.data.visitors[visitorId];
     if (!v || (v.verified && v.verificationStatus!=='reupload_required') || v.verificationStatus === 'pending' || this.isVisitorBanned(visitorId).banned || this.isExactPreviousSelfie(visitorId,data)) return null;
     if (!this.saveVerificationPhoto(visitorId, mimeType, data)) throw new Error('Unable to save verification photo.');
-    // Preserve a previous rejection hold even when upgrading from an older database.
     const resubmitting=v.verificationStatus==='reupload_required';
-    if(v.verificationStatus==='rejected'||resubmitting)v.verificationHold=true;
     v.gender = gender;
     v.declaredGender = gender;
-    this.assignRandomName(v);
     v.verified=false; v.verifiedAt=null; v.reuploadKeepsText=false;
     v.verificationStatus = 'pending';
+    v.verificationHold=false;
+    v.provisionalChatAllowed=true;
     v.localScreenConsent=localScreenConsent;
     v.selfieScreen = localScreenConsent?'pending':undefined;
     v.assuranceExpiresAt = undefined;
@@ -630,6 +623,7 @@ class DurableStore {
     v.verificationAgeEstimate = null;
     v.verificationConfidence = null;
     v.verificationNote = null;
+    v.verificationRejectionReason = undefined;
     v.lastSeenAt = new Date().toISOString();
     if(resubmitting) this.appendSupportMessage(visitorId,'visitor','New selfie submitted. Open the private image preview to review it.','selfie_submitted');
     this.flushSync(this.data);
@@ -640,18 +634,6 @@ class DurableStore {
     const key = displayNameKey(displayName);
     return !Object.values(this.data.visitors).some(v =>
       v.visitorId !== visitorId && displayNameKey(v.displayHandle) === key);
-  }
-
-  private assignRandomName(v: StoredVisitor) {
-    if (v.provisionalNameAssigned || v.displayNameAssignedAt) return;
-    for(let i=0;i<50;i++) {
-      const candidate=generateHandle();
-      if(this.isDisplayNameAvailable(v.visitorId,candidate)){
-        v.displayHandle=candidate; v.provisionalNameAssigned=true; return;
-      }
-    }
-    v.displayHandle='River '+crypto.randomBytes(8).toString('hex').replace(/[0-9]/g,n=>String.fromCharCode(103+Number(n)));
-    v.provisionalNameAssigned=true;
   }
 
   private assignDisplayName(v: StoredVisitor, displayName: string, reviewer: string): void {
@@ -676,11 +658,11 @@ class DurableStore {
     v.genderUpdatedBy=reviewer;
   }
 
-  public reviewManualVerification(visitorId: string, requestId: string, action: 'approve' | 'reject', reason: string, reviewer: string, displayName?: string, gender?: Gender): StoredVisitor | null {
+  public reviewManualVerification(visitorId: string, requestId: string, action: 'approve' | 'reject', reason: string, reviewer: string, displayName?: string, gender?: Gender, rejectionReason?: SelfieRejectionReason): StoredVisitor | null {
     const v = this.data.visitors[visitorId];
     // A decision is valid only for the exact pending submission (including after refresh/resubmission).
     if (!v || (v.verificationStatus !== 'pending' && !(action==='reject' && v.verificationStatus==='reupload_required')) || v.verificationRequestId !== requestId) return null;
-    if (action === 'approve' && (!displayName || !isValidDisplayName(displayName) || !this.isDisplayNameAvailable(visitorId, displayName) || !this.readVerificationPhoto(visitorId) || this.isVisitorBanned(visitorId).banned)) return null;
+    if (action === 'approve' && ((displayName && (!isValidDisplayName(displayName) || !this.isDisplayNameAvailable(visitorId, displayName))) || !this.readVerificationPhoto(visitorId) || this.isVisitorBanned(visitorId).banned)) return null;
     // Earlier submissions promised deletion after the review; never retain them retroactively.
     const retainPhoto = action === 'approve' && v.verificationPhotoRetentionConsent === true;
     if (!retainPhoto) {
@@ -690,8 +672,8 @@ class DurableStore {
     }
     v.reuploadKeepsText=false;
     v.verified = action === 'approve';
-    if(v.verified) { v.trustScore = v.trustScore ?? 50; v.verificationHold=false; this.assignDisplayName(v, displayName!, reviewer); this.assignGender(v,gender||v.gender||'prefer_not_to_say',reviewer); }
-    else {v.verificationHold=true; this.revokeVisitorCallAccess(visitorId,'review-rejected');}
+    if(v.verified) { v.trustScore = v.trustScore ?? 50; v.verificationHold=false; v.provisionalChatAllowed=false; if(displayName)this.assignDisplayName(v, displayName, reviewer); this.assignGender(v,gender||v.gender||'prefer_not_to_say',reviewer); }
+    else {v.verificationHold=true; v.provisionalChatAllowed=false; v.verificationRejectionReason=rejectionReason; this.revokeVisitorCallAccess(visitorId,'review-rejected');}
     v.verificationStatus = v.verified ? 'approved' : 'rejected';
     v.verificationReviewedAt = new Date().toISOString();
     v.verificationReviewedBy = reviewer;
@@ -744,7 +726,7 @@ class DurableStore {
         submittedAt: v.verificationSubmittedAt!, reviewedAt: v.verificationReviewedAt ?? null,
         selfieScreen:v.selfieScreen, assuranceConfirmed:v.verificationStatus==='approved'&&v.verificationReviewedBy==='system-hybrid'||!!v.assuranceExpiresAt&&v.assuranceExpiresAt>Date.now(),
         reviewMethod:v.verificationStatus==='approved'?(v.verificationReviewedBy==='system-hybrid'?'automatic' as const:'manual' as const):undefined,
-        reviewReason: v.verificationNote, hasPhoto: this.getVerificationPhotoFile(v.visitorId) !== null,
+        reviewReason: v.verificationNote, rejectionReason:v.verificationRejectionReason, hasPhoto: this.getVerificationPhotoFile(v.visitorId) !== null,
       }))
       .sort((a,b) => Number(b.status === 'pending') - Number(a.status === 'pending') ||
         (a.status === 'pending' ? a.submittedAt.localeCompare(b.submittedAt) : b.submittedAt.localeCompare(a.submittedAt)));
@@ -817,6 +799,7 @@ class DurableStore {
     v.verificationStatus='reupload_required';
     v.selfieScreen=undefined;v.assuranceExpiresAt=undefined;v.localScreenConsent=false;
     v.verificationHold=true;
+    v.provisionalChatAllowed=false;
     v.reuploadKeepsText=false;
     v.verified=false;v.verifiedAt=null;
     v.verificationNote=reason;
@@ -1049,11 +1032,15 @@ class DurableStore {
     this.scheduleSave();
   }
 
-  public recordPairText(senderId:string,peerId:string) {
+  private callPairKey(a:string,b:string,sessionId?:string){
+    const pair=this.getPairKey(a,b);
+    return sessionId?pair+':'+sessionId:pair;
+  }
+  public recordPairText(senderId:string,peerId:string,sessionId?:string) {
     if(senderId===peerId||!this.getVisitor(senderId)||!this.getVisitor(peerId))return;
-    const pairId=this.getPairKey(senderId,peerId);
+    const pairId=this.callPairKey(senderId,peerId,sessionId);
     const [userA,userB]=[senderId,peerId].sort();
-    const pair=this.data.callPairs[pairId]||(this.data.callPairs[pairId]={userA,userB,countA:0,countB:0});
+    const pair=this.data.callPairs[pairId]||(this.data.callPairs[pairId]={...(sessionId?{sessionId}:{}),userA,userB,countA:0,countB:0});
     if((pair.exchanges??0)>=40)return;
     pair.exchanges=pair.exchanges??0;
     if(!pair.pendingSender){pair.pendingSender=senderId;}
@@ -1063,10 +1050,10 @@ class DurableStore {
     this.flushSync(this.data);
   }
 
-  public getCallPair(a:string,b:string){return this.data.callPairs[this.getPairKey(a,b)]||null;}
+  public getCallPair(a:string,b:string,sessionId?:string){return this.data.callPairs[this.callPairKey(a,b,sessionId)]||null;}
 
-  public isPairReady(a:string,b:string,mode:CallMode='voice'):boolean {
-    const pair=this.getCallPair(a,b);
+  public isPairReady(a:string,b:string,mode:CallMode='voice',sessionId?:string):boolean {
+    const pair=this.getCallPair(a,b,sessionId);
     if(!pair || (pair.exchanges??0)<40 || this.isBlockedEitherWay(a,b))return false;
     return [a,b].every(id=>{
       const v=this.getVisitor(id);
@@ -1075,18 +1062,25 @@ class DurableStore {
     });
   }
 
-  public isCallApproved(a:string,b:string,mode:CallMode):boolean {
-    return this.isPairReady(a,b,mode) && this.getCallPair(a,b)?.[mode]?.status==='approved';
+  public isCallApproved(a:string,b:string,mode:CallMode,sessionId?:string):boolean {
+    return this.isPairReady(a,b,mode,sessionId) && this.getCallPair(a,b,sessionId)?.[mode]?.status==='approved';
   }
 
-  public requestCallAccess(a:string,b:string,mode:CallMode):CallApplication|null {
-    const pairId=this.getPairKey(a,b);
+  public requestCallAccess(a:string,b:string,mode:CallMode,sessionId?:string):CallApplication|null {
+    const pairId=this.callPairKey(a,b,sessionId);
     const pair=this.data.callPairs[pairId];
-    if(!pair||!this.isPairReady(a,b,mode))return null;
+    if(!pair||!this.isPairReady(a,b,mode,sessionId))return null;
     const prior=pair[mode];
     if(prior?.status==='pending'||prior?.status==='approved')return prior;
     const app:CallApplication={id:generateId('callreq'),pairId,userA:pair.userA,userB:pair.userB,applicantId:a,mode,status:'pending',createdAt:new Date().toISOString()};
-    pair[mode]=app;this.flushSync(this.data);return app;
+    pair[mode]=app;
+    if(sessionId){
+      const friendPairId=this.getPairKey(a,b);
+      const friendPair=this.data.callPairs[friendPairId]||(this.data.callPairs[friendPairId]={userA:pair.userA,userB:pair.userB,countA:pair.countA,countB:pair.countB,exchanges:pair.exchanges,pendingSender:pair.pendingSender});
+      friendPair.countA=pair.countA;friendPair.countB=pair.countB;friendPair.exchanges=pair.exchanges;friendPair.pendingSender=pair.pendingSender;
+      friendPair[mode]=app;
+    }
+    this.flushSync(this.data);return app;
   }
 
   public reviewCallAccess(id:string,action:'approve'|'deny'|'revoke',adminUid:string):CallApplication|null {
@@ -1095,7 +1089,7 @@ class DurableStore {
         const app=pair[mode];
         if(app?.id!==id)continue;
         if(action==='revoke'?app.status!=='approved':app.status!=='pending')return null;
-        if(action==='approve'&&!this.isPairReady(pair.userA,pair.userB,mode))return null;
+        if(action==='approve'&&!this.isPairReady(pair.userA,pair.userB,mode,pair.sessionId))return null;
         app.status=action==='approve'?'approved':action==='deny'?'denied':'revoked';
         app.reviewedAt=new Date().toISOString();app.reviewedBy=adminUid;this.flushSync(this.data);return app;
       }
@@ -1104,10 +1098,12 @@ class DurableStore {
   }
 
   public listCallApplications():AdminCallApplication[] {
+    const seen=new Set<string>();
     return Object.values(this.data.callPairs).flatMap(p=>(['voice','video'] as const).flatMap(mode=>{
       const app=p[mode];
-      if(!app)return [];
-      return [{...app,nameA:this.getVisitor(p.userA)?.displayHandle||'Removed visitor',nameB:this.getVisitor(p.userB)?.displayHandle||'Removed visitor',totalMessages:p.exchanges??0,bothVerified:this.isPairReady(p.userA,p.userB,mode)}];
+      if(!app||seen.has(app.id))return [];
+      seen.add(app.id);
+      return [{...app,nameA:this.getVisitor(p.userA)?.displayHandle||'Removed visitor',nameB:this.getVisitor(p.userB)?.displayHandle||'Removed visitor',totalMessages:p.exchanges??0,bothVerified:this.isPairReady(p.userA,p.userB,mode,p.sessionId)}];
     })).sort((a,b)=>Number(b.status==='pending')-Number(a.status==='pending')||b.createdAt.localeCompare(a.createdAt)).slice(0,300);
   }
 

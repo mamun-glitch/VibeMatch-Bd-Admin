@@ -35,6 +35,10 @@ globalThis.fetch = async (url, init) => {
   return Response.json(valid ? {users:[{localId:'test-admin',email:${JSON.stringify(testEmail)},emailVerified:true}]} : {}, {status:valid?200:401});
  }
  if(String(url)==='https://api.cloudflare.com/client/v4/graphql')return Response.json({data:{viewer:{accounts:[{callsTurnUsageAdaptiveGroups:[{sum:{egressBytes:750000000000}}]}]}}});
+ if(String(url)==='https://challenges.cloudflare.com/turnstile/v0/siteverify'){
+  const valid=init.body.get('response')==='valid-turnstile';
+  return Response.json(valid?{success:true}:{success:false,'error-codes':['invalid-input-response']});
+ }
  if(String(url).startsWith('https://rtc.live.cloudflare.com/') && String(url).endsWith('/revoke')){
   appendFileSync('revoked.log',String(url)+'\\n');return new Response(null,{status:204});
  }
@@ -42,15 +46,15 @@ globalThis.fetch = async (url, init) => {
  return nativeFetch(url,init);
 };
 `);
-const startChild = (provisional='true') => spawn(process.execPath, ['--import',pathToFileURL(path.join(work,'mock-auth.mjs')).href,path.join(root,'server.js')],
-  { cwd:work, env:{...process.env, GEMINI_API_KEY:'', NODE_ENV:'production', PROVISIONAL_TEXT_READY:provisional, PORT:String(port), ADMIN_ALLOWED_EMAILS:testEmail, VISITOR_SESSION_SECRET:'test-only-stable-secret-12345',TRUSTED_PROXY_CIDRS:'127.0.0.1/32,::1/128',MEDIA_SAFETY_READY:'true',VIDEO_SAFETY_READY:'false',TURN_KEY_ID:'mock-key',TURN_KEY_API_TOKEN:'mock-secret',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_ANALYTICS_API_TOKEN:'mock-analytics',DATA_DIR:path.join(work,'data')}, stdio:['ignore','pipe','pipe'] });
+const startChild = () => spawn(process.execPath, ['--import',pathToFileURL(path.join(work,'mock-auth.mjs')).href,path.join(root,'server.js')],
+  { cwd:work, env:{...process.env, GEMINI_API_KEY:'', NODE_ENV:'production', PORT:String(port), ADMIN_ALLOWED_EMAILS:testEmail, VISITOR_SESSION_SECRET:'test-only-stable-secret-12345',TRUSTED_PROXY_CIDRS:'127.0.0.1/32,::1/128',TURNSTILE_SITE_KEY:'test-turnstile-site',TURNSTILE_SECRET_KEY:'test-turnstile-secret',MEDIA_SAFETY_READY:'true',VIDEO_SAFETY_READY:'false',TURN_KEY_ID:'mock-key',TURN_KEY_API_TOKEN:'mock-secret',CLOUDFLARE_ACCOUNT_ID:'a'.repeat(32),CLOUDFLARE_ANALYTICS_API_TOKEN:'mock-analytics',DATA_DIR:path.join(work,'data')}, stdio:['ignore','pipe','pipe'] });
 let child = startChild();
 let logs = '';
 child.stdout.on('data', d=>logs+=d);
 child.stderr.on('data', d=>logs+=d);
 const auth = {Authorization:'Bearer '+testToken};
 const syntheticImage = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAE9ElEQVR4nNWWWXPiSBCEc3Zn72vG9vrAxjDcIEBC1okO/v+/moeOVlTR3VJLCO86Ih+qs0tEfJFVEp8AfP7Y+gzg08dVBfDDBxUF+PEj6gzgv57n9lIBfvpY0gL8/L9R0NhjAvjlHeVc8ngNwK/X0bzfH6wH+K0PjXv6Hb0aAX7vquEFz5qUqqYNwB9tNGjZX6+gsccS4E8LPdq11ctt+4g9wF9m3dfeNsq55PFWAH8rutOZllpd8Gxe1W0B/iG65UdLzTs9FZuuOgB8Ab4AN7Kw17T9I0FjTzeAr200btnvtervAHADfAVu7DSy7rwB9m2aC1G0BbiVCdwAt7UaNjVUcqw7U9VsBXBHRkgA3On0bPBVre3aoprbzjtQAfzLNVAcrZZ2bUFjjz3AvRngXuqJ1CbNLXoOFj2FKHpJ4B54AB6Bh1pNmxoeANeiJ6NHS4DHJoDHJk2aGnZNDYnW7yWBJ5nAk05jg1/JaWqIam5tAAa1AAMyQk/AgGukOFTr2tsBENTelsDgwgSe+Q4IgGepV1KrWtXe+rW3eVX3u8QVwAswBF4MWpivXgDPfJWqZiPA0AwwNAMMzZqbr/bmq9h0dY0EXmUCr4pmOlNoZ/BD8yMl8NoZYGQAGJERegVGRFN+rOQY/BEQGPy8qusBxgaAsSGBMd8BATAGxsBEFmfaGHzf4B/PnKsucQXwTaeVwfcMfqL1ewSYGAAmwDdgwrVUHCHX4McG/9QBYKoDmBoSmMoEJsBUakFqqr3ODA3NhSiuOkIzMkICYAbMgZmirc6cAYHOzOixBmCuA5jrAOY6gDnfAQEw18nRmb7OTFXzSgkslCWeAAuZwIJow49CB52Z6MwuO3AGsLR7Cy3JCC2AJbAE1rKg8hQn0rUVomgFsLJLYKUArPgOCICVor3ODHVmXtUXJrBWANaGBM4A1sAKWBPt+FEoUJzjmfMOH7KNArCRCayBDbABtrKo5CvOBkgVx7gDjgLgKACOAuAoAI6SgENGSAA4ig6KEytOIYp3+yshALZ8B9bAFnCALZHHj1sgUpy8qnsE2CkAO/MOCICdTGAL7IAd4MqiUqg4GT12Btg3JbBXEthzgD0ZIQGwVxTwY6o02H4H3KYE3KYRcnUJUAAX2AMu0Rs/JvzoAiXgdkvAa9oBjwN4ygh5HMCTCbiAB3iALwuhmB/zqu5lBw7WSywADjyBAxkhAXDgivgxo8drvIV8DuBzAJ+PkM93wAV84AD4UiGpfeDIjz38F2r1Gq3ZAQHwJhPwgTcgAN6IUn4sgTctQMABAg4QcICAAwQcIOAAAQcIOEBARsgHAq6EHwtRXDWBkCcQ8gRCnkDIdyCUCYRACMSyEMqr+kKAiANE1iMU8RGK+BJHZIRCICI68mPrHYitE4g5QGzegZgvccx3IAYiIAZiIJWFUAnEPY5QYl7ihCeQmJc44UucyARiIOEqRNEIkJoBUnMCqXmEUp5ASgBSvsQpGaEUSIBUKq/qd3iNHs2v0aOSQAVwJDtwlAmkwBHIgKNUb9+BzO47kJm/AxkByJQlrgAyohLIWgHkdgnkBCA3f8hyApCTBHK+xDkByGUCOVAAOZB3TqAgAIXdl7ggAAVJoNCNkAAoSAIFGaGiUu87UBKAsv1fiZIAlGSESrIDpUygfM//QicCcCIAJwJwIgmcyA6cyA6cyAidgNN3Sjhi7bFkEhoAAAAASUVORK5CYII=';
-const payload = {gender:'female',imageDataUrl:syntheticImage,consentConfirmed:true,retentionConsentConfirmed:true};
+const payload = {gender:'female',imageDataUrl:syntheticImage,consentConfirmed:true,retentionConsentConfirmed:true,turnstileToken:'valid-turnstile'};
 async function req(route, {method='GET', cookie='', headers={}, body}={}) {
   // Separate synthetic client addresses within the isolated test reverse-proxy environment.
   const testIp=headers.Authorization?'192.0.2.1':cookie?'192.0.2.'+(2+[...cookie].reduce((n,c)=>n+c.charCodeAt(0),0)%200):'192.0.2.250';
@@ -83,23 +87,28 @@ try{
   const invalid=await req('/api/verify/selfie',{method:'POST',cookie,body:{...payload,imageDataUrl:'data:image/png;base64,'+'AAAA'.repeat(50)}});
   assert.equal(invalid.status,400);
   assert.equal((await req('/api/verify/selfie',{method:'POST',cookie,body:{...payload,retentionConsentConfirmed:false}})).status,400);
+  assert.equal((await req('/api/verify/selfie',{method:'POST',cookie,body:{...payload,turnstileToken:'invalid-turnstile'}})).status,403);
   const submission=await req('/api/verify/selfie',{method:'POST',cookie,body:payload});
   assert.equal(submission.status,202); assert.equal(submission.data.profile.verificationStatus,'pending'); assert.equal(submission.data.profile.verified,false);
+  assert.equal(submission.data.profile.displayHandle,'VibeMate');
+  assert.equal((await req('/api/verify/status',{cookie})).data.turnstileSiteKey,'test-turnstile-site');
   sock=new WebSocket(base.replace('http','ws')+'/ws?ticket='+session.data.wsTicket);
   await once(sock,'open');
-  assert.equal(submission.data.profile.provisionalChatAllowed,false);
+  assert.equal(submission.data.profile.provisionalChatAllowed,true);
   const otherPending=await req('/api/session/bootstrap',{method:'POST',body:{}});
   const pId=otherPending.data.profile.visitorId,pCookie=otherPending.cookie;
   const pSock=new WebSocket(base.replace('http','ws')+'/ws?ticket='+otherPending.data.wsTicket);
   await once(pSock,'open');
   const notSubmitted=event(pSock,'error');pSock.send(JSON.stringify({type:'queue:join',mode:'text'}));await notSubmitted;
   assert.equal((await consent(pCookie)).status,200);
-  const pSubmission=await req('/api/verify/selfie',{method:'POST',cookie:pCookie,body:payload});assert.equal(pSubmission.status,202);assert.equal(pSubmission.data.profile.verified,false);assert.equal(pSubmission.data.profile.provisionalChatAllowed,false);assert.notEqual(pSubmission.data.profile.displayHandle,submission.data.profile.displayHandle);
+  const pSubmission=await req('/api/verify/selfie',{method:'POST',cookie:pCookie,body:payload});assert.equal(pSubmission.status,202);assert.equal(pSubmission.data.profile.verified,false);assert.equal(pSubmission.data.profile.provisionalChatAllowed,true);assert.equal(pSubmission.data.profile.displayHandle,'VibeMate');
   const noVoice=event(sock,'error');sock.send(JSON.stringify({type:'queue:join',mode:'voice'}));await noVoice;
+  const provisionalWaiting=event(sock,'queue:waiting');sock.send(JSON.stringify({type:'queue:join',mode:'text'}));await provisionalWaiting;
+  const provisionalLeft=event(sock,'queue:left');sock.send(JSON.stringify({type:'queue:leave'}));await provisionalLeft;
+  const provisionalWaiting2=event(pSock,'queue:waiting');pSock.send(JSON.stringify({type:'queue:join',mode:'text'}));await provisionalWaiting2;
+  const provisionalLeft2=event(pSock,'queue:left');pSock.send(JSON.stringify({type:'queue:leave'}));await provisionalLeft2;
   for(const pendingSocket of [sock,pSock]){
-    for(const action of [{type:'queue:join',mode:'text'},{type:'chat:send',text:'Pending hello'},{type:'room:next'},{type:'friend:request'},{type:'friend_chat:send',text:'Pending hello'}]){
-      const denied=event(pendingSocket,action.type==='friend_chat:send'?'friend_chat:unavailable':'error');pendingSocket.send(JSON.stringify(action));await denied;
-    }
+    const denied=event(pendingSocket,'friend_chat:unavailable');pendingSocket.send(JSON.stringify({type:'friend_chat:send',friendshipId:'unknown',text:'Pending hello'}));await denied;
   }
   assert.deepEqual((await req('/api/friends',{cookie})).data.friends,[]);
   assert.equal((await req('/api/friends/unknown/messages',{cookie})).status,403);
@@ -123,26 +132,28 @@ try{
   assert.equal((await req('/api/verify/selfie',{method:'POST',cookie:pCookie,body:payload})).status,409);
   const replacementImage='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAACrElEQVR4nNVa0Y6DMAzbSZsQQjzw/z97D9sOBkljJ27vTuJpGont0tQkfN1ut3V+/N/rPi3bND/01xL8YYXibGbM470lAi6ICD0Buom+SiAN3WLehOGHzRMwQNDCY6kPYa9JkwQq6FcQNxZT9AhB6MlEl5jmlssQOAdqoT8Hx4oPsZ61FXDT1FbVCusxpwmsbpo4DiQ/WQmyK7CnQW+P0fvQG/dyBNY9k/r8zp59FIEtnSaQvxm2fS9C4PWHtWQQ9No/gXkELj8W0FcsU2g6TgRcI4XWb6nwh6TuY/IkkDRSefnRmPH+bO4Bx8F21v695bBoPgEFesbzJeuyQ6BHwbFj2rhx1SwCTf+dlP8Dve4QXE4E+lZ6nek4QD0QwPw3CSJ/eCPoDwSkaV7vXKmYrOe7T4stUkr+YU/jdQXyl/XO1cPzOTFtAoD88fHXVfjcCgDvXMM9n0HgEoju3oxC37LTMO5DmlGOtWmnMyDKDz1gmTA7XUGvlJ/pGBTKqKjaWG0ywnTsBDgJl3OgMhP68F7zK6Cr9Hujt9hWISQUeD5Bx+AnKbkCJfTOgVNbz/u0YKWz1r3RhuVnZE4anznW6FXsJYAAkUY5ekHkBwjEHeNMEROeenFbpSq2FD085Iu6N0kQHV4VgrZKSWwrplT+7dJWmSEjRYMQC/9xeJ/6Qh2+m5C1yeyOwdtOE2PqkdpbWw5sq2i1J5kTHYPUkK+L8MCWs8ISBCroK6ajLcrvfG7DNXrZtkpe/sDzFSfqXVeA+d4Dv5A2GUSAH1Nv6L0F7UUr0By9VCxTeciHgCBHL0Lh6ysQH39j2mQBAbvR+5c+miA+9qDSVBwrZTpa3WnFh5W08Oxs5UpAMHqptMlA3CcC0ZRp1EOfmK0AMzISvcKxEoUx31YRCv9mnino31znXSQ9EgnBAAAAAElFTkSuQmCC';
   assert.equal((await req('/api/verify/selfie',{method:'POST',cookie:pCookie,body:{...payload,imageDataUrl:replacementImage}})).status,202);
-  assert.equal((await req('/api/verify/status',{cookie:pCookie})).data.profile.provisionalChatAllowed,false);
-  const heldDenied=event(pSock,'error');pSock.send(JSON.stringify({type:'queue:join',mode:'text'}));await heldDenied;
+  assert.equal((await req('/api/verify/status',{cookie:pCookie})).data.profile.provisionalChatAllowed,true);
+  const heldWaiting=event(pSock,'queue:waiting');pSock.send(JSON.stringify({type:'queue:join',mode:'text'}));await heldWaiting;
+  const heldLeft=event(pSock,'queue:left');pSock.send(JSON.stringify({type:'queue:leave'}));await heldLeft;
   const pReview=(await req('/api/admin/dashboard',{headers:auth})).data.verificationRequests.find(v=>v.visitorId===pId);
   assert.notEqual(pReview.requestId,oldReq.requestId);
   const pApproval={action:'approve',ageAssuranceConfirmed:true,displayName:'Test River',gender:'prefer_not_to_say'};
   assert.equal((await req(oldPath,{method:'PATCH',headers:auth,body:{...pApproval,requestId:oldReq.requestId}})).status,409);
   assert.equal((await req(oldPath,{method:'PATCH',headers:auth,body:{...pApproval,requestId:pReview.requestId}})).status,200);
   assert.equal((await req('/api/verify/status',{cookie:pCookie})).data.profile.gender,'prefer_not_to_say');
-  // A verified visitor cannot match an unapproved visitor.
+  // Provisional text access remains eligible to match an approved visitor.
   assert.equal((await consent(pCookie,false)).data.profile.textReviewConsentAccepted,false);
   const noAudit=event(pSock,'error',e=>e.message.includes('moderation policy'));pSock.send(JSON.stringify({type:'queue:join',mode:'text'}));await noAudit;
   assert.equal((await consent(pCookie)).status,200);
   const verifiedWait=event(pSock,'queue:waiting');pSock.send(JSON.stringify({type:'queue:join',mode:'text'}));await verifiedWait;
-  const pendingAgain=event(sock,'error');sock.send(JSON.stringify({type:'queue:join',mode:'text'}));await pendingAgain;
+  const verifiedLeft=event(pSock,'queue:left');pSock.send(JSON.stringify({type:'queue:leave'}));await verifiedLeft;
+  const provisionalWaitAgain=event(sock,'queue:waiting');sock.send(JSON.stringify({type:'queue:join',mode:'text'}));await provisionalWaitAgain;
+  const provisionalLeftAgain=event(sock,'queue:left');sock.send(JSON.stringify({type:'queue:leave'}));await provisionalLeftAgain;
   await new Promise(r=>setTimeout(r,150));
-  const separation=(await req('/api/admin/dashboard',{headers:auth})).data.metrics;assert.equal(separation.activeRooms,0);assert.equal(separation.queueText,1);
-  const cancel2=event(pSock,'queue:left');pSock.send(JSON.stringify({type:'queue:leave'}));await cancel2;
+  const separation=(await req('/api/admin/dashboard',{headers:auth})).data.metrics;assert.equal(separation.activeRooms,0);assert.equal(separation.queueText,0);
   assert.equal((await req('/api/admin/visitors/'+pId,{method:'DELETE',headers:auth})).status,200);pSock.close();
   assert.equal((await req('/api/support/messages',{cookie:pCookie})).status,401);
-  console.log('PASS: pending users blocked from text matching and sending, voice and friends; only approved users queue; private admin message/reply; re-upload pauses chat, invalidates old image, blocks until manual approval.');
+  console.log('PASS: pending users get provisional text access, voice and friends stay gated; private admin message/reply; re-upload pauses chat, invalidates old image, blocks until manual approval.');
   const dashboard=await req('/api/admin/dashboard',{headers:auth});
   const vr=dashboard.data.verificationRequests[0]; assert.equal(vr.status,'pending'); assert.equal(vr.visitorId,id);
   assert.equal((await req('/api/admin/visitors/'+id+'/photo',{cookie})).status,401);
@@ -151,12 +162,12 @@ try{
   const approval={requestId:vr.requestId,action:'approve',ageAssuranceConfirmed:true,displayName:'Nila'};
   assert.equal((await req(decision,{method:'PATCH',cookie,body:approval})).status,401);
   assert.equal((await req(decision,{method:'PATCH',headers:auth,body:{...approval,ageAssuranceConfirmed:false}})).status,400);
-  assert.equal((await req(decision,{method:'PATCH',headers:auth,body:{...approval,displayName:undefined}})).status,400);
   assert.equal((await req(decision,{method:'PATCH',headers:auth,body:{...approval,displayName:'Admin'}})).status,400);
   assert.equal((await req('/api/admin/visitors/'+id+'/name',{method:'PATCH',headers:auth,body:{displayName:'River'}})).status,404);
 
-  assert.equal((await req(decision,{method:'PATCH',headers:auth,body:{...approval,action:'reject',reason:'Please complete appropriate adult eligibility checks.'}})).status,200);
+  assert.equal((await req(decision,{method:'PATCH',headers:auth,body:{...approval,action:'reject',reason:'Please complete appropriate adult eligibility checks.',rejectionReason:'Blurry Image'}})).status,200);
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.verificationStatus,'rejected');
+  assert.equal((await req('/api/admin/dashboard',{headers:auth})).data.verificationRequests.find(r=>r.requestId===vr.requestId).rejectionReason,'Blurry Image');
   assert.equal((await req('/api/admin/visitors/'+id+'/photo?requestId='+vr.requestId,{headers:auth})).status,404);
   assert.equal((await req('/api/admin/visitors/'+id+'/photo',{headers:auth})).status,404);
   assert.equal((await fs.readdir(path.join(work,'data','verification-photos'))).some(n=>n.startsWith(id+'.')),false);
@@ -164,8 +175,9 @@ try{
   const second=(await req('/api/admin/dashboard',{headers:auth})).data.verificationRequests[0];
   assert.notEqual(second.requestId,vr.requestId);
   assert.equal((await req(decision,{method:'PATCH',headers:auth,body:approval})).status,409);
-  assert.equal((await req(decision,{method:'PATCH',headers:auth,body:{...approval,requestId:second.requestId}})).status,200);
-  const approved=(await req('/api/verify/status',{cookie})).data.profile; assert.equal(approved.verified,true); assert.equal(approved.verificationStatus,'approved');assert.equal(approved.displayHandle,'Nila');
+  assert.equal((await req(decision,{method:'PATCH',headers:auth,body:{...approval,requestId:second.requestId,displayName:undefined}})).status,200);
+  assert.equal((await req('/api/verify/status',{cookie})).data.profile.displayHandle,'VibeMate');
+  const approved=(await req('/api/verify/status',{cookie})).data.profile; assert.equal(approved.verified,true); assert.equal(approved.verificationStatus,'approved');assert.equal(approved.displayHandle,'VibeMate');
   const photoRoute='/api/admin/visitors/'+id+'/photo';
   const retained=await req(photoRoute,{headers:auth});assert.equal(retained.status,200);
   const original=Buffer.from(syntheticImage.split(',')[1],'base64');
@@ -181,7 +193,7 @@ try{
 
   assert.equal((await req(decision,{method:'PATCH',headers:auth,body:{...approval,requestId:second.requestId}})).status,409);
   const wait=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('approved match did not enter queue')),3000);sock.on('message',raw=>{const event=JSON.parse(String(raw));if(event.type==='queue:waiting'){clearTimeout(timer);resolve(event);}});}); sock.send(JSON.stringify({type:'queue:join',mode:'text'})); await wait;
-  const db=new DatabaseSync(path.join(work,'data','vibematch.sqlite'),{readOnly:true});const saved=JSON.parse(db.prepare('SELECT snapshot FROM state WHERE id=1').get().snapshot);db.close();assert.equal(saved.visitors[id].verificationReviewedBy,'test-admin');assert.equal(saved.visitors[id].verified,true);assert.equal(saved.visitors[id].displayHandle,'Nila');assert.equal(saved.visitors[id].displayNameAssignedBy,'test-admin');
+  const db=new DatabaseSync(path.join(work,'data','vibematch.sqlite'),{readOnly:true});const saved=JSON.parse(db.prepare('SELECT snapshot FROM state WHERE id=1').get().snapshot);db.close();assert.equal(saved.visitors[id].verificationReviewedBy,'test-admin');assert.equal(saved.visitors[id].verified,true);assert.equal(saved.visitors[id].displayHandle,'VibeMate');assert.equal(saved.visitors[id].displayNameAssignedBy,undefined);
   assert.equal(approved.trustScore,50);assert.equal(approved.voiceAvailable,false);assert.equal(approved.videoAvailable,false);
   assert.equal((await req('/api/calls/ice',{method:'POST',cookie,body:{roomId:'fake'}})).status,403);
   const user2=await req('/api/session/bootstrap',{method:'POST',body:{timezone:'Asia/Dhaka'}});
@@ -189,7 +201,7 @@ try{
   assert.equal((await consent(cookie2)).status,200);
   assert.equal((await req('/api/verify/selfie',{method:'POST',cookie:cookie2,body:{...payload,gender:'male'}})).status,202);
   const vr2=(await req('/api/admin/dashboard',{headers:auth})).data.verificationRequests.find(r=>r.visitorId===id2);
-  assert.equal((await req('/api/admin/verifications/'+id2,{method:'PATCH',headers:auth,body:{...approval,requestId:vr2.requestId,displayName:'  nila  '}})).status,409);
+  assert.equal((await req('/api/admin/verifications/'+id2,{method:'PATCH',headers:auth,body:{...approval,requestId:vr2.requestId,displayName:'  VibeMate  '}})).status,409);
   assert.equal((await req('/api/admin/verifications/'+id2,{method:'PATCH',headers:auth,body:{...approval,requestId:vr2.requestId,displayName:'রাফি'}})).status,200);
 
   function event(ws,type,check=()=>true){
@@ -231,13 +243,13 @@ try{
   const matched=event(sock,'room:matched'), matched2=event(sock2,'room:matched');
   sock2.send(JSON.stringify({type:'queue:join',mode:'text'}));
   let room=await matched;const other=await matched2;
-  assert.equal(room.peer.displayHandle,'রাফি');assert.equal(other.peer.displayHandle,'Nila');
+  assert.equal(room.peer.displayHandle,'রাফি');assert.equal(other.peer.displayHandle,'VibeMate');
   assert.equal(room.peer.country.source,'unknown');assert.equal(other.peer.country.source,'unknown');
   const friendRequested=event(sock2,'friend:request_received');
   sock.send(JSON.stringify({type:'friend:request'}));await friendRequested;
   const friendMatched=event(sock2,'friend:matched');
   sock2.send(JSON.stringify({type:'friend:request'}));await friendMatched;
-  assert.equal((await req('/api/friends',{cookie:cookie2})).data.friends.find(f=>f.visitorId===id).displayHandle,'Nila');
+  assert.equal((await req('/api/friends',{cookie:cookie2})).data.friends.find(f=>f.visitorId===id).displayHandle,'VibeMate');
   const nameRoute='/api/admin/visitors/'+id+'/name';
   assert.equal((await req(nameRoute,{method:'PATCH',cookie,body:{displayName:'Not allowed'}})).status,401);
   assert.equal((await req(nameRoute,{method:'PATCH',headers:auth,body:{displayName:'রাফি'}})).status,409);
@@ -252,7 +264,7 @@ try{
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.textReviewConsentAccepted,true);
   assert.equal((await req('/api/friends',{cookie:cookie2})).data.friends.find(f=>f.visitorId===id).displayHandle,'নীলা');
   assert.equal((await req('/api/admin/dashboard',{headers:auth})).data.visitors.find(v=>v.visitorId===id).displayHandle,'নীলা');
-  console.log('PASS: names required at approval; duplicate/invalid names denied; admin-only rename; Bengali nickname updated in current chat, friend list and profile.');
+  console.log('PASS: approval keeps VibeMate unless admin assigns a name; duplicate/invalid names denied; admin-only rename; Bengali nickname updated in current chat, friend list and profile.');
 
   // Every photo replacement pauses all member chat, regardless of the old pauseChat option.
   const routineThread='/api/admin/support/'+id2;
@@ -336,6 +348,15 @@ try{
   const requeue=event(sock,'queue:waiting');sock.send(JSON.stringify({type:'queue:join',mode:'text'}));await requeue;
   const rematch=event(sock,'room:matched'),rematch2=event(sock2,'room:matched');
   sock2.send(JSON.stringify({type:'queue:join',mode:'text'}));room=await rematch;await rematch2;
+  const rematchAccess=(await req('/api/calls/approval?roomId='+room.roomId,{cookie})).data.access;
+  assert.equal(rematchAccess.totalMessages,0);assert.equal(rematchAccess.ownMessages,0);assert.equal(rematchAccess.peerMessages,0);assert.equal(rematchAccess.durationReward.textSeconds,0);
+  let staleObserved=false;
+  const staleListener=raw=>{const data=JSON.parse(String(raw));if(data.type==='chat:message'&&data.message.text==='Stale session')staleObserved=true;};
+  sock2.on('message',staleListener);
+  sock.send(JSON.stringify({type:'chat:send',roomId:'stale-session',text:'Stale session'}));
+  await new Promise(r=>setTimeout(r,150));
+  sock2.off('message',staleListener);
+  assert.equal(staleObserved,false);
   const routineText=event(sock,'chat:message',e=>e.message.text==='It is nice to meet you');
   sock2.send(JSON.stringify({type:'chat:send',text:'It is nice to meet you'}));await routineText;
   console.log('PASS: selfie replacement ends the text room; private admin inbox stays available; new chat works only after fresh approval.');
@@ -571,6 +592,7 @@ try{
   const banned=await req(reportAction,{method:'POST',headers:auth,body:{action:'temp_ban_1h',reason:'Reviewed confirmed violation'}});
   assert.equal(banned.status,201);await banNotice;
   assert.equal((await req('/api/verify/status',{cookie:cookie2})).data.profile.banned,true);
+  assert.equal((await req('/api/verify/selfie',{method:'POST',cookie:cookie2,body:payload})).status,403);
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.banned,false);
   assert.equal(banned.data.report.actions.length,3);
   const profileAfterBan=await req('/api/admin/visitors/'+id2+'/profile',{headers:auth});
@@ -645,12 +667,16 @@ try{
   snapshot.visitors[oldAutoId].verificationReviewedBy=null;
   snapshot.visitors[oldAutoId].verificationReviewedAt=null;
   snapshot.visitors[expiredId].verificationSubmittedAt=new Date(Date.now()-8*86400000).toISOString();
+  snapshot.visitors[legacyId].displayHandle='Legacy Random 123';
+  delete snapshot.visitors[legacyId].displayNameAssignedAt;
+  delete snapshot.visitors[legacyId].displayNameAssignedBy;
   oldDB.prepare('UPDATE state SET snapshot=? WHERE id=1').run(JSON.stringify(snapshot));oldDB.close();
   await fs.unlink(path.join(storage,legacyId+'.png.enc'));
   await fs.writeFile(path.join(storage,legacyId+'.png'),original,{mode:0o600});
-  child=startChild('false');child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
+  child=startChild();child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
   for(let i=0;i<80;i++){try{if((await req('/api/health')).status===200)break;}catch{}await new Promise(r=>setTimeout(r,100));}
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.displayHandle,'নীলা');
+  assert.equal((await req('/api/verify/status',{cookie:legacy.cookie})).data.profile.displayHandle,'VibeMate');
   assert.equal((await req('/api/verify/status',{cookie})).data.profile.textReviewConsentAccepted,true);
   assert.ok((await req('/api/admin/live-review-audit',{headers:auth})).data.audits.some(a=>a.id===reviewId&&a.endedAt));
   assert.equal((await req('/api/support/messages',{cookie})).data.messages.length,0);
@@ -664,8 +690,8 @@ try{
   assert.equal(oldAutoStatus.data.profile.verificationStatus,'not_submitted');
   const disabled=await req('/api/session/bootstrap',{method:'POST',body:{}});
   assert.equal((await consent(disabled.cookie)).status,200);
-  const disabledPending=await req('/api/verify/selfie',{method:'POST',cookie:disabled.cookie,body:payload});assert.equal(disabledPending.status,202);assert.equal(disabledPending.data.profile.provisionalChatAllowed,false);
-  console.log('PASS: admin support history persists without returning to the visitor inbox; pending access remains disabled after restart.');
+  const disabledPending=await req('/api/verify/selfie',{method:'POST',cookie:disabled.cookie,body:payload});assert.equal(disabledPending.status,202);assert.equal(disabledPending.data.profile.provisionalChatAllowed,true);
+  console.log('PASS: admin support history persists without returning to the visitor inbox; provisional text access remains enabled after restart.');
   const afterRestart=await req(photoRoute,{headers:auth});assert.equal(afterRestart.status,200);assert.deepEqual(Buffer.from(afterRestart.data),original);
   const legacyReq=(await req('/api/admin/dashboard',{headers:auth})).data.verificationRequests.find(r=>r.visitorId===legacyId);
   assert.equal((await req('/api/admin/visitors/'+legacyId+'/photo?requestId='+legacyReq.requestId,{headers:auth})).status,200);
