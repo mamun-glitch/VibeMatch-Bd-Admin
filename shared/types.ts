@@ -222,6 +222,7 @@ export interface PlatformConfig {
   gameRockPaperScissors?:boolean;
   gameLudo?:boolean;
   watchTogether?:boolean;
+  vibeMateProEnabled?:boolean;
   turnWarningGB: number;
   turnCutoffGB: number;
   turnBudgetPaused: boolean;
@@ -363,6 +364,7 @@ export interface AdminVisitorRecord {
 }
 
 export interface AdminDashboardData {
+  vibeMatePro?:import('./vibemate-pro').ProHealth;
   control?:ControlData;
   generatedAt: string;
   metrics: {

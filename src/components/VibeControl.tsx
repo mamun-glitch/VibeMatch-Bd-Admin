@@ -92,6 +92,11 @@ export function VibeControl({data,selected,onSelect,onConfig,user,refresh}:{data
      {c.maintenanceWindow&&<p className="mt-3 text-xs text-slate-300">Scheduled maintenance: {stamp(c.maintenanceWindow.startsAt)} to {stamp(c.maintenanceWindow.endsAt)}</p>}
    </section>
    <section className="vc-panel space-y-3">
+     <div className="flex flex-wrap justify-between gap-3 items-center"><div><h3 className="text-sm font-semibold">VibeMate Pro · AI Companion</h3><p className="mt-1 text-xs text-slate-400">Offer an AI companion after 15 seconds without a human match. Human matching stays active.</p></div><button type="button" disabled={busy} className={'vc-switch '+(c.vibeMateProEnabled?'vc-switch-on':'')} onClick={()=>void change('vibeMateProEnabled',!!c.vibeMateProEnabled,'VibeMate Pro')}><span>VibeMate Pro</span><span className="vc-pill">{c.vibeMateProEnabled?'On':'Off'}</span></button></div>
+     <div className="grid grid-cols-2 md:grid-cols-3 gap-2"><div className="vc-stat"><span>Companion sessions</span><strong>{data.vibeMatePro?.activeSessions??0}</strong></div><div className="vc-stat"><span>Local model</span><strong>{data.vibeMatePro?.modelState??'unknown'}</strong></div><div className="vc-stat"><span>Model name</span><strong>{data.vibeMatePro?.model??'qwen2.5:1.5b'}</strong></div></div>
+     <p className="text-xs text-slate-400">No external AI API; offline mode supports basic chat and games. AI sessions do not affect trust points or call eligibility.</p>
+   </section>
+   <section className="vc-panel space-y-3">
      <h3 className="flex items-center gap-2 text-sm font-semibold"><Server className="h-4 w-4 text-cyan-300"/> Server recovery</h3>
      <div className="grid gap-3 md:grid-cols-2">
        <div className="rounded-lg border border-[var(--color-line)] p-3 space-y-2"><strong className="text-sm">Restart server</strong><p className="text-xs text-slate-400">Restart the service and disconnect active sessions. Saved accounts and settings are retained.</p><button className={btn} disabled={busy||!data.control?.restartAvailable} onClick={()=>void restartService()}><RotateCcw className="inline mr-1 h-3.5 w-3.5"/> Restart server</button>{!data.control?.restartAvailable&&<p className="text-xs text-slate-400">Run via npm run dev or npm start to enable.</p>}</div>

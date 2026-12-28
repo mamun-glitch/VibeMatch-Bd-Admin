@@ -57,9 +57,9 @@ export function LudoBoard({board,you}:{board:Extract<GameView['board'],{kind:'lu
   </div>
  </div>;
 }
-export function VibePlayPanel({context}:{context:GameContext}){
+export function VibePlayPanel({context,proSessionId}:{context?:GameContext;proSessionId?:string}){
  const {t}=useExperience();
- const key=context.roomId?'room:'+context.roomId:'friend:'+context.friendshipId;
+ const key=proSessionId?'pro:'+proSessionId:context?.roomId?'room:'+context.roomId:'friend:'+context?.friendshipId;
  // Context is fixed for this keyed component; reconstruct from the primitive.
  const ctx=useCallback(():GameContext=>key.startsWith('room:')?{roomId:key.slice(5)}:{friendshipId:key.slice(7)},[key]);
  const [data,setData]=useState<GameResponse|null>(null),[open,setOpen]=useState(false),[mutating,setBusy]=useState(false),[recovering,setRecovering]=useState(false),[error,setError]=useState('');
@@ -91,7 +91,7 @@ export function VibePlayPanel({context}:{context:GameContext}){
    }
    loading.current=true;lastRead.current=Date.now();refreshNeeded.current=false;const request=++seq.current;
    try{
-     const r=await api.gameState(ctx(),AbortSignal.timeout(8000));
+     const r=await (proSessionId?api.proGameState(proSessionId,AbortSignal.timeout(8000)):api.gameState(ctx(),AbortSignal.timeout(8000)));
      if(alive.current&&request===seq.current){apply(r);setRecovering(false);setError('');retryAt.current=0;}
    }catch(e){
      if(alive.current&&request===seq.current){
@@ -103,7 +103,7 @@ export function VibePlayPanel({context}:{context:GameContext}){
      loading.current=false;
      if(alive.current&&refreshNeeded.current&&!actionPending.current){refreshNeeded.current=false;void load();}
    }
- },[ctx]);
+ },[ctx,proSessionId]);
  useEffect(()=>{
    alive.current=true;void load();
    const refresh=()=>void load();
@@ -120,7 +120,7 @@ export function VibePlayPanel({context}:{context:GameContext}){
    actionPending.current=true;setBusy(true);if(command.action==='roll')setRolling(true);setError('');const request=++seq.current;
    let resync=false;
    try{
-     const r=await api.gameAction(ctx(),command);
+     const r=await (proSessionId?api.proGameAction(proSessionId,command):api.gameAction(ctx(),command));
      if(alive.current&&request===seq.current){apply(r);setRecovering(false);retryAt.current=0;}
    }catch(e){
      if(alive.current){
@@ -141,7 +141,7 @@ export function VibePlayPanel({context}:{context:GameContext}){
  return <section className="vp-wrap" aria-label="VibePlay">
    <button type="button" className="vp-trigger" aria-expanded={!!expanded} onClick={()=>setOpen(v=>!v)}><Gamepad2 size={20}/><span>{t("Play Together")}</span><span className="vp-sub">{incoming?'New invitation':g?.status==='playing'?GAME_NAMES[g.kind]:'VibePlay'}</span><ChevronDown size={16}/></button>
    {expanded&&<div className="vp-panel">
-    <VibePlayBrand status={recovering?'Reconnecting…':data?.peerOnline?'Partner online':data?'Partner offline':'Connecting…'}/>
+    <VibePlayBrand status={recovering?'Reconnecting…':data?.peerOnline?(proSessionId?'VibeMate Pro · AI':'Partner online'):data?'Partner offline':'Connecting…'}/>
     {error&&<p className="vp-error" role="status">{error}</p>}
     {(!g||g.status==='closed')&&<>
      {g?.reason&&<p className="vp-muted">{g.reason}</p>}

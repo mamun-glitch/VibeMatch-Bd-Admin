@@ -1,0 +1,30 @@
+import assert from 'node:assert/strict';
+import {VibeMatePro,PRO_WAIT_MS,PRO_MODEL,proPersona,proGameIntent} from '../server/vibemate-pro.ts';
+import {GAME_KINDS} from '../shared/vibeplay.ts';
+assert.equal(PRO_WAIT_MS,15000);assert.equal(proPersona('male'),'female');assert.equal(proPersona('female'),'male');assert.equal(proPersona('prefer_not_to_say'),'neutral');
+assert.equal(proGameIntent('Ludo kheli'),'ludo');assert.equal(proGameIntent('play tic tac toe'),'tic_tac_toe');assert.equal(proGameIntent('RPS'),'rock_paper_scissors');assert.equal(proGameIntent("I don't want to play Ludo"),null);
+let clock=1_000_000,events=[],active=true,enabled=[...GAME_KINDS],requests=[];
+let release,entered;const pending=new Promise(r=>entered=r);
+const pro=new VibeMatePro({now:()=>clock,eligible:()=>active,send:(id,event)=>events.push({id,...structuredClone(event)}),games:()=>enabled,moderate:async(text)=>!text.includes('BLOCK'),fetcher:async(url,opts)=>{
+ assert.ok(url.startsWith('http://127.0.0.1:11434/'));assert.equal(opts.redirect,'error');
+ if(url.endsWith('/api/tags'))return Response.json({models:[{name:PRO_MODEL}]});
+ const p=JSON.parse(opts.body);requests.push(p);
+ assert.equal(p.model,PRO_MODEL);assert.equal(p.stream,false);assert.equal(p.options.num_thread,1);assert.match(p.messages[0].content,/AI companion/);
+ if(p.messages.at(-1).content==='wait'){entered();return new Promise(r=>release=()=>{assert.equal(opts.signal.aborted,true);r(Response.json({message:{content:'late'}}));});}
+ return Response.json({message:{content:p.messages.at(-1).content==='unsafe'?'BLOCK':'Hello friend!'}});
+}});
+const lastState=()=>events.filter(e=>e.type==='pro:state').at(-1).state;
+pro.start('a','male');let s=lastState();assert.equal(s.persona,'female');assert.match(s.messages[0].content,/AI companion/);const sid=s.sessionId;
+await pro.chat('a',sid,'hello');assert.equal(lastState().messages.at(-1).content,'Hello friend!');
+await pro.chat('a',sid,'BLOCK');assert.match(lastState().error,/blocked/);assert.equal(requests.length,1);
+await pro.chat('a',sid,'unsafe');assert.notEqual(lastState().messages.at(-1).content,'BLOCK');
+clock+=45001;pro.tick();const n=lastState().messages.length;pro.tick();assert.equal(lastState().messages.length,n);
+await pro.chat('a',sid,'Tic Tac Toe');let g=pro.gameState('a',sid).game;assert.equal(g.status,'playing');assert.equal(g.you,0);g=pro.gameAction('a',sid,{action:'move',id:g.id,revision:g.revision,index:0}).game;assert.equal(g.board.cells.filter(x=>x!==null).length,2);
+g=pro.gameAction('a',sid,{action:'exit',id:g.id,revision:g.revision}).game;
+await pro.chat('a',sid,'RPS');g=pro.gameState('a',sid).game;assert.equal(g.board.peerReady,true);g=pro.gameAction('a',sid,{action:'pick',id:g.id,revision:g.revision,pick:'rock'}).game;assert.ok(g.board.lastRound);
+pro.gameAction('a',sid,{action:'exit',id:g.id,revision:g.revision});
+await pro.chat('a',sid,'Ludo kheli');g=pro.gameState('a',sid).game;for(let i=0;i<4000&&g.status==='playing';i++){const b=g.board;const command=b.turn===0&&b.dice!==null?{action:'move',index:b.legalMoves[0]}:{action:'roll'};if(b.turn!==0){g=pro.gameState('a',sid).game;continue;}g=pro.gameAction('a',sid,{...command,id:g.id,revision:g.revision}).game;}assert.equal(g.status,'finished');
+enabled=['tic_tac_toe'];pro.refreshGames();await pro.chat('a',sid,'Ludo');assert.match(lastState().messages.at(-1).content,/available/);
+const chat=pro.chat('a',sid,'wait');await pending;pro.end('a');release();await chat;assert.equal(events.at(-1).type,'pro:ended');assert.throws(()=>pro.gameState('a',sid),/ended/);
+pro.start('b','female');assert.equal(lastState().persona,'male');assert.equal(lastState().messages.length,1);active=false;pro.tick();assert.equal(events.at(-1).type,'pro:ended');
+console.log('PASS: opposite personas, isolated history, local model request, input/output moderation, one idle prompt, existing VibePlay games, disabled games, cancellation and eligibility.');

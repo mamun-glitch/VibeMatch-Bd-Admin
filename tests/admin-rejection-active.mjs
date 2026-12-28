@@ -28,7 +28,7 @@ const event=(ws,type)=>new Promise((resolve,reject)=>{
   ws.on('message',listen);
 });
 const connect=async(ticket)=>{
-  const ws=new WebSocket('ws://127.0.0.1:'+port+'/ws?ticket='+ticket);await once(ws,'open');await event(ws,'connected');return ws;
+  const ws=new WebSocket('ws://127.0.0.1:'+port+'/ws?ticket='+ticket);await event(ws,'connected');return ws;
 };
 const image='data:image/png;base64,'+Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(180)]).toString('base64');
 const submit=async(cookie)=>{
