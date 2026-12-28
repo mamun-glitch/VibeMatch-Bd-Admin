@@ -8,6 +8,7 @@ import path from 'path';
 import { DatabaseSync } from 'node:sqlite';
 import { displayNameKey, isValidDisplayName, normalizeDisplayName } from '../shared/display-name.ts';
 import { TEXT_REVIEW_POLICY_VERSION } from '../shared/types.ts';
+import type {DeclaredArea, LocationDeclaration} from '../shared/declared-area.ts';
 import type {
   ActiveRoomSummary, LiveTextReviewAudit,
   AdminSupportMessage,
@@ -42,6 +43,7 @@ export interface StoredVisitor {
   avatar?:Avatar; interests?:Interest[]; lastOnlineAt?:string;
   visitorId: string;
   textReviewConsentVersion?:string;
+  declaredArea?:DeclaredArea;
   entryAcceptance?:{gender:Gender;localScreenConsent:boolean;acceptedAt:string};
   textReviewConsentAt?:string;
   displayHandle: string;
@@ -334,12 +336,16 @@ class DurableStore {
     this.db.prepare('INSERT INTO state(id,snapshot) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot').run(JSON.stringify(snapshot));
   }
   public hasTextReviewConsent(visitorId:string):boolean{return this.getVisitor(visitorId)?.textReviewConsentVersion===TEXT_REVIEW_POLICY_VERSION;}
-  public setTextReviewConsent(visitorId:string,accept:boolean,entry?:{gender:Gender;localScreenConsent:boolean}):boolean {
+  public setTextReviewConsent(visitorId:string,accept:boolean,entry?:{gender:Gender;localScreenConsent:boolean;location:LocationDeclaration}):boolean {
     const v=this.getVisitor(visitorId);if(!v)return false;
     if(accept===this.hasTextReviewConsent(visitorId)&&!entry)return true;
-    if(accept){v.textReviewConsentVersion=TEXT_REVIEW_POLICY_VERSION;v.textReviewConsentAt=new Date().toISOString();if(entry)v.entryAcceptance={...entry,acceptedAt:new Date().toISOString()};}
-    else {delete v.textReviewConsentVersion;delete v.textReviewConsentAt;delete v.entryAcceptance;}
+    if(accept){v.textReviewConsentVersion=TEXT_REVIEW_POLICY_VERSION;v.textReviewConsentAt=new Date().toISOString();if(entry){v.entryAcceptance={gender:entry.gender,localScreenConsent:entry.localScreenConsent,acceptedAt:new Date().toISOString()};v.declaredArea={...entry.location,reportedAt:new Date().toISOString()};}}
+    else {delete v.textReviewConsentVersion;delete v.textReviewConsentAt;delete v.entryAcceptance;delete v.declaredArea;}
     this.flushSync(this.data);return true;
+  }
+  public setDeclaredArea(id:string,location:LocationDeclaration):boolean {
+    const v=this.getVisitor(id);if(!v||!this.hasTextReviewConsent(id))return false;
+    v.declaredArea={...location,reportedAt:new Date().toISOString()};this.flushSync(this.data);return true;
   }
   public recordLiveTextReview(audit:LiveTextReviewAudit){this.data.liveTextReviewAudits.unshift(audit);if(this.data.liveTextReviewAudits.length>1000)this.data.liveTextReviewAudits.length=1000;this.flushSync(this.data);}
   public finishLiveTextReview(id:string,reason:string){const a=this.data.liveTextReviewAudits.find(r=>r.id===id);if(a&&!a.endedAt){a.endedAt=new Date().toISOString();a.endReason=reason;this.flushSync(this.data);}}
@@ -1612,6 +1618,7 @@ class DurableStore {
           gender: v.gender || 'prefer_not_to_say',
           country: v.country,
           adminArea: this.getAdminArea(v.visitorId),
+          declaredArea: v.declaredArea,
           verified: v.verified,
           trustScore: this.getTrustScore(v.visitorId),
           hasVerificationPhoto: this.getVerificationPhotoFile(v.visitorId) !== null,

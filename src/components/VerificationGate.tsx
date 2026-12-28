@@ -1,3 +1,5 @@
+import {DeclaredAreaFields} from './DeclaredAreaFields';
+import {COUNTRY_CODES,validDeclaration,type LocationDeclaration} from '../../shared/declared-area';
 import {useExperience} from '../lib/experience';
 import { LimitedLobby } from './LimitedLobby';
 
@@ -15,12 +17,13 @@ interface VerificationGateProps {
   onCancel: () => void;
 }
 
-export function VerificationGate({ onVerified, onCancel }: VerificationGateProps) {
+export function VerificationGate({ country,onVerified, onCancel }: VerificationGateProps) {
   const {t}=useExperience();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const cameraAllowedRef = useRef(false);
 
+  const [location,setLocation]=useState<LocationDeclaration>({countryCode:country&&COUNTRY_CODES.has(country.code)?country.code:'',district:'',area:''});
   const [gender, setGender] = useState<Gender | null>(null);
   const [consent, setConsent] = useState(false);
   const [localScreenConsent,setLocalScreenConsent]=useState(false);
@@ -212,6 +215,7 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
     <p className="text-sm">{t('I am 18+ and I confirm my eligibility to enter VibeMatch BD.')}</p>
     <p className="text-sm">{t('Declare your gender (self-reported)')}</p>
     <div className="flex flex-wrap gap-2">{GENDER_OPTIONS.map(g=><button key={g} onClick={()=>setGender(g)} className={'rounded-lg border px-4 py-2 text-sm '+(gender===g?'border-[var(--color-brand)] bg-[var(--color-brand-soft)]':'border-[var(--color-line)]')}>{t(genderLabel(g))}</button>)}</div>
+    <DeclaredAreaFields value={location} onChange={setLocation} disabled={submitting}/>
     <details open className="rounded-xl border border-[var(--color-line)] p-4 text-sm leading-relaxed">
       <summary className="cursor-pointer font-semibold">{t('Terms & Policy')}</summary>
       <div className="mt-3 space-y-3 text-[var(--color-ink-secondary)]">
@@ -219,12 +223,13 @@ export function VerificationGate({ onVerified, onCancel }: VerificationGateProps
         <p>{t("I agree that authorized administrators may review my verification selfie and, if approved, retain it privately until my account is deleted.")} {t(VERIFICATION_PRIVACY_NOTICE)} {t("Pending requests expire after seven days. My default public name is VibeMate, which an administrator may change.")}</p>
         <p>{t("Authorized administrators may review new stranger text messages when a safety review is required. A visible notice appears during review, which lasts up to 10 minutes and can be stopped at any time. Review reasons and audits are recorded; earlier messages are not included. Call audio/video is not monitored or recorded. To check notification delivery, the app reports IDs and timestamps when its own alerts, announcements or ads are received and visible; this does not capture your screen or device content. Recent delivery receipts expire after 24 hours of inactivity. Camera permission is required for a new selfie. I can withdraw audit consent, which pauses stranger matching.")}</p>
         <p>{t("Authorized administrators may see a recent approximate city or region from network location data, where available. It is not a precise address or GPS location, is not shared with chat partners, and expires from the running service within 24 hours.")}</p>
+        <p>{t("By accepting, I agree to submit my self-reported country, city/district and neighbourhood to authorized administrators. This is not GPS or verified location. It is stored privately until updated, consent is withdrawn, or my account is deleted. I can update it in Privacy Settings.")}</p>
         {policy&&<p className="whitespace-pre-wrap"><strong>{t("Community policy update:")}</strong> {policy}</p>}
       </div>
     </details>
     <label className="flex items-start gap-3 rounded-lg border border-[var(--color-line)] p-3 text-sm"><input type="checkbox" checked={localScreenConsent} onChange={e=>setLocalScreenConsent(e.target.checked)}/> {t('Allow optional local AI quality screening of my selfie. This does not confirm age or identity.')}</label>
     {error&&<p role="alert" className="text-sm text-[var(--color-danger)]">{error}</p>}
-    <button type="button" disabled={!gender||submitting} className="w-full rounded-lg bg-[var(--color-brand)] px-4 py-3 font-semibold text-white disabled:opacity-40" onClick={async()=>{setSubmitting(true);setError(null);try{if(!gender)return;const r=await api.setTextReviewConsent(true,{gender,localScreenConsent,adultConfirmed:true,retentionConfirmed:true});if(r.profile.textReviewConsentAccepted){setConsent(true);setAuditAccepted(true);setLobbyConsent(true);}}catch(e){setError(e instanceof Error?e.message:'Could not save acceptance.');}finally{setSubmitting(false);}}}>{t(submitting?'Saving…':'I Accept & Continue')}</button>
+    <button type="button" disabled={!gender||!validDeclaration(location)||submitting} className="w-full rounded-lg bg-[var(--color-brand)] px-4 py-3 font-semibold text-white disabled:opacity-40" onClick={async()=>{setSubmitting(true);setError(null);try{if(!gender||!validDeclaration(location))return;const r=await api.setTextReviewConsent(true,{gender,localScreenConsent,adultConfirmed:true,retentionConfirmed:true,location});if(r.profile.textReviewConsentAccepted){setConsent(true);setAuditAccepted(true);setLobbyConsent(true);}}catch(e){setError(e instanceof Error?e.message:'Could not save acceptance.');}finally{setSubmitting(false);}}}>{t(submitting?'Saving…':'I Accept & Continue')}</button>
     <button type="button" onClick={onCancel} className="text-sm">{t('Back to home')}</button>
   </main>;
 

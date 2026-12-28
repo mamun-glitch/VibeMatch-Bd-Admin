@@ -1,3 +1,5 @@
+import {DeclaredAreaFields} from './DeclaredAreaFields';
+import {validDeclaration,type LocationDeclaration} from '../../shared/declared-area';
 import { useState } from 'react';
 import { ShieldCheck } from 'lucide-react';
 import type { VisitorPublicProfile } from '../../shared/types';
@@ -32,6 +34,14 @@ export function AuditConsent({onAccepted,onDecline}:{onAccepted:(p:VisitorPublic
 export function AuditPolicyStatus({onWithdraw,onClose}:{onWithdraw:(p:VisitorPublicProfile)=>void;onClose:()=>void}){
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const [location,setLocation]=useState<LocationDeclaration>({countryCode:'',district:'',area:''});
+  const [locationNotice,setLocationNotice]=useState('');
+  async function saveLocation(){
+    if(busy||!validDeclaration(location))return;setBusy(true);setError('');setLocationNotice('');
+    try{await api.saveDeclaredArea(location);setLocationNotice('Location saved.');}
+    catch(e){setError(e instanceof Error?e.message:'Unable to save location.');}
+    finally{setBusy(false);}
+  }
   async function withdraw(){
     if(busy||!window.confirm('Withdraw audit consent? This ends your current stranger chat or queue and pauses matching until you agree again.'))return;
     setBusy(true);setError('');
@@ -39,5 +49,5 @@ export function AuditPolicyStatus({onWithdraw,onClose}:{onWithdraw:(p:VisitorPub
     catch(e){setError(e instanceof Error?e.message:'Unable to withdraw consent.');}
     finally{setBusy(false);}
   }
-  return <dialog open className="fixed inset-x-3 top-[80px] z-[100] mx-auto w-auto max-w-md rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-5 text-[var(--color-ink)] shadow-2xl" aria-label="Privacy Settings"><h2 className="text-lg font-semibold">Privacy Settings</h2><p className="my-3 text-sm">Safety Audit consent is active. Stranger text review only. Notification delivery and visibility may be reported; no screen capture.</p><div className="flex flex-wrap gap-3"><button disabled={busy} onClick={()=>void withdraw()} className="rounded-lg border border-red-500/50 px-3 py-2 text-sm text-red-200 disabled:opacity-50">Withdraw consent</button><button type="button" disabled={busy} onClick={onClose} className="rounded-lg border px-3 py-2 text-sm">Close</button></div>{error&&<p role="alert" className="mt-2 text-red-200">{error}</p>}</dialog>;
+  return <dialog open className="fixed inset-x-3 top-[80px] z-[100] mx-auto max-h-[calc(100dvh-100px)] overflow-y-auto w-auto max-w-md rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] p-5 text-[var(--color-ink)] shadow-2xl" aria-label="Privacy Settings"><h2 className="text-lg font-semibold">Privacy Settings</h2><p className="my-3 text-sm">Safety Audit consent is active. Stranger text review only. Notification delivery and visibility may be reported; no screen capture. Withdrawing consent also clears your declared location.</p><DeclaredAreaFields value={location} onChange={setLocation} disabled={busy}/><button type="button" disabled={busy||!validDeclaration(location)} onClick={()=>void saveLocation()} className="my-3 rounded-lg bg-[var(--color-brand)] px-3 py-2 text-sm font-semibold text-white disabled:opacity-40">Save location</button>{locationNotice&&<p role="status" className="mb-3 text-xs">{locationNotice}</p>}<div className="flex flex-wrap gap-3"><button disabled={busy} onClick={()=>void withdraw()} className="rounded-lg border border-red-500/50 px-3 py-2 text-sm text-red-200 disabled:opacity-50">Withdraw consent</button><button type="button" disabled={busy} onClick={onClose} className="rounded-lg border px-3 py-2 text-sm">Close</button></div>{error&&<p role="alert" className="mt-2 text-red-200">{error}</p>}</dialog>;
 }

@@ -1,3 +1,4 @@
+import {countryLabel,type DeclaredArea} from '../../shared/declared-area';
 import {LiveDisplayMonitor} from './LiveDisplayMonitor';
 import {VibeControl,ControlExtras} from './VibeControl';
 import { AdvertisementsWorkspace } from './AdvertisementsWorkspace';
@@ -503,6 +504,7 @@ export function AdminDashboard() {
     { id: 'audit', label: 'Admin Logs', icon: Activity },
   ];
 
+  const declaredLabel=(v:DeclaredArea)=>countryLabel(v.countryCode)+' · '+v.district+' · '+v.area;
   const filteredVisitors = (data?.visitors || []).filter(
     (v) =>
       v.verified &&
@@ -510,7 +512,8 @@ export function AdminDashboard() {
         v.displayHandle.toLowerCase().includes(search.toLowerCase()) ||
         v.visitorId.toLowerCase().includes(search.toLowerCase()) ||
         v.country.name.toLowerCase().includes(search.toLowerCase()) ||
-        !!v.adminArea?.name.toLowerCase().includes(search.toLowerCase()))
+        !!v.adminArea?.name.toLowerCase().includes(search.toLowerCase()) ||
+        !!(v.declaredArea&&declaredLabel(v.declaredArea).toLowerCase().includes(search.toLowerCase())))
   );
 
   const filteredSpectators = (data?.spectators || []).filter((s) => {
@@ -521,6 +524,7 @@ export function AdminDashboard() {
       s.visitorId.toLowerCase().includes(q) ||
       s.country.name.toLowerCase().includes(q) ||
       !!s.adminArea?.name.toLowerCase().includes(q) ||
+      !!(s.declaredArea&&declaredLabel(s.declaredArea).toLowerCase().includes(q)) ||
       formatViewLabel(s.currentView).toLowerCase().includes(q)
     );
   });
@@ -711,7 +715,7 @@ export function AdminDashboard() {
                             </td>
                             <td className="px-4 py-3 whitespace-nowrap text-[var(--color-ink-secondary)]">
                               {s.country.flag} {s.country.name}{s.country.source==='timezone-estimate'?' (estimated)':''}
-                                {s.adminArea?<p className="text-xs text-[var(--color-ink-muted)]">{s.adminArea.name} (estimated)</p>:<p className="text-xs text-[var(--color-ink-muted)]">Area unavailable</p>}
+                                {s.declaredArea?<p className="max-w-[250px] whitespace-normal break-words text-xs text-[var(--color-ink-muted)]">{declaredLabel(s.declaredArea)} (self-reported)</p>:s.adminArea?<p className="text-xs text-[var(--color-ink-muted)]">{s.adminArea.name} (estimated)</p>:<p className="text-xs text-[var(--color-ink-muted)]">Area unavailable</p>}
                             </td>
                             <td className="px-4 py-3 whitespace-nowrap text-[var(--color-ink-secondary)]">
                               {s.deviceType}
@@ -873,7 +877,7 @@ export function AdminDashboard() {
                               </td>
                               <td className="px-4 py-3 text-[var(--color-ink-secondary)]">
                                 {v.country.flag} {v.country.name}{v.country.source==='timezone-estimate'?' (estimated)':''}
-                                {v.adminArea?<p className="text-xs text-[var(--color-ink-muted)]">{v.adminArea.name} (estimated)</p>:<p className="text-xs text-[var(--color-ink-muted)]">Area unavailable</p>}
+                                {v.declaredArea?<p className="max-w-[250px] whitespace-normal break-words text-xs text-[var(--color-ink-muted)]">{declaredLabel(v.declaredArea)} (self-reported)</p>:v.adminArea?<p className="text-xs text-[var(--color-ink-muted)]">{v.adminArea.name} (estimated)</p>:<p className="text-xs text-[var(--color-ink-muted)]">Area unavailable</p>}
                               </td>
                               <td className="px-4 py-3 whitespace-nowrap">
                                 <span
