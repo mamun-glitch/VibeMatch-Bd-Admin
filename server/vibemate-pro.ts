@@ -4,7 +4,7 @@ import {VibePlay,GameError} from './vibeplay';
 import {GAME_NAMES,LUDO_FINISH,LUDO_SAFE,type GameAction,type GameKind,type GameView,type Pick} from '../shared/vibeplay';
 import type {ProSnapshot,ProPersona,ProMessage,ProHealth} from '../shared/vibemate-pro';
 import {chooseProLanguage,instantProReply,proIdle,proFallback,proSafeRedirect,proSystemPrompt,proInferenceLanguage,usableProReply,type ProLanguage} from './pro-conversation';
-export const PRO_WAIT_MS=15_000;
+export const PRO_WAIT_MS=5_000;
 export const PRO_MODEL='gemma3:4b';
 const MODEL_URL='http://127.0.0.1:11434';
 export function proPersona(gender:unknown):ProPersona{return gender==='male'?'female':gender==='female'?'male':'neutral';}

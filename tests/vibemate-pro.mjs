@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {VibeMatePro,PRO_WAIT_MS,PRO_MODEL,proPersona,proGameIntent} from '../server/vibemate-pro.ts';
 import {GAME_KINDS} from '../shared/vibeplay.ts';
 import {chooseProLanguage,instantProReply,usableProReply,proSystemPrompt,proInferenceLanguage,proFallback} from '../server/pro-conversation.ts';
-assert.equal(PRO_WAIT_MS,15000);assert.equal(PRO_MODEL,'gemma3:4b');assert.equal(proPersona('male'),'female');assert.equal(proPersona('female'),'male');assert.equal(proPersona('prefer_not_to_say'),'neutral');
+assert.equal(PRO_WAIT_MS,5000);assert.equal(PRO_MODEL,'gemma3:4b');assert.equal(proPersona('male'),'female');assert.equal(proPersona('female'),'male');assert.equal(proPersona('prefer_not_to_say'),'neutral');
 assert.equal(proGameIntent('Ludo kheli'),'ludo');assert.equal(proGameIntent('play tic tac toe'),'tic_tac_toe');assert.equal(proGameIntent('RPS'),'rock_paper_scissors');assert.equal(proGameIntent("I don't want to play Ludo"),null);
 let clock=1_000_000,events=[],active=true,enabled=[...GAME_KINDS],requests=[];
 let release,entered;const pending=new Promise(r=>entered=r);

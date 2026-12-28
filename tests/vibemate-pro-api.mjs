@@ -49,8 +49,8 @@ try{
  let invalid=event(sc,'error');send(sc,{type:'queue:join',mode:'text'});await invalid;
  const profile=await request('/api/verify/status',{cookie:a.cookie});const trust=profile.data.profile.trustScore;
  let queued=event(sa,'queue:waiting'),opened=event(sa,'pro:state',e=>e.state.messages.length===1);const started=Date.now();send(sa,{type:'queue:join',mode:'text'});await queued;
- const openedEvent=await opened;assert.ok(Date.now()-started>=14900);let sid=openedEvent.state.sessionId;assert.equal(openedEvent.state.persona,'female');assert.equal(openedEvent.state.messages[0].content,'Hey! 👋');
- console.log('PASS: real 15-second timer, admin default off + authenticated enable, unverified access blocked and male-to-female persona.');
+ const openedEvent=await opened;assert.ok(Date.now()-started>=4900);assert.ok(Date.now()-started<9500);let sid=openedEvent.state.sessionId;assert.equal(openedEvent.state.persona,'female');assert.equal(openedEvent.state.messages[0].content,'Hey! 👋');
+ console.log('PASS: real 5-second timer, admin default off + authenticated enable, unverified access blocked and male-to-female persona.');
  let instant=event(sa,'pro:state',e=>!e.state.busy&&e.state.messages.at(-1)?.content==='Hey! Ki obostha? 😊');send(sa,{type:'pro:chat',sessionId:sid,text:'Hi'});await instant;
  let replied=event(sa,'pro:state',e=>!e.state.busy&&e.state.messages.at(-1)?.content==='Nice to meet you!');send(sa,{type:'pro:chat',sessionId:sid,text:'Tell me about movies'});await replied;
  let rps=event(sa,'pro:state',e=>!e.state.busy&&e.state.messages.at(-1)?.content.includes('Rock Paper Scissors'));send(sa,{type:'pro:chat',sessionId:sid,text:'RPS'});await rps;

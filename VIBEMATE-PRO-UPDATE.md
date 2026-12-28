@@ -1,6 +1,6 @@
 # VibeMate Pro (local AI companion)
 
-This update adds an explicitly labelled AI companion after 15 seconds of unmatched text-chat waiting. It is disabled by default. The human queue stays active; the original synchronous human match commit cancels the companion, in-flight response and game. AI messages are held in bounded memory and excluded from human rooms, trust rewards, call unlocks, friends and feedback. Male visitors receive a female virtual persona, female visitors a male one; unspecified gender receives neutral. The server uses its stored profile, not a client-provided gender.
+This update adds an explicitly labelled AI companion after 5 seconds of unmatched text-chat waiting. It is disabled by default. The human queue stays active; the original synchronous human match commit cancels the companion, in-flight response and game. AI messages are held in bounded memory and excluded from human rooms, trust rewards, call unlocks, friends and feedback. Male visitors receive a female virtual persona, female visitors a male one; unspecified gender receives neutral. The server uses its stored profile, not a client-provided gender.
 
 ## Enable only after staging
 
