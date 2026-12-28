@@ -1,3 +1,4 @@
+import type {LocationDeclaration} from '../../shared/declared-area';
 import type {Avatar,Interest} from '../../shared/experience';
 import type {GameAction,GameContext,GameResponse} from '../../shared/vibeplay';
 import type {WatchAction,WatchResponse} from '../../shared/vibewatch';
@@ -157,7 +158,8 @@ export const api = {
   applyReportAction:(token:string,id:string,action:ReportAction,reason:string)=>requestJson<{report:ReportRecord}>('/api/admin/reports/'+encodeURIComponent(id)+'/action',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({action,reason})}),
   requestNewSelfie: (token:string,id:string,reason:string,pauseChat=false,expectedRequestId?:string) => requestJson<{profile:VisitorPublicProfile}>('/api/admin/support/'+encodeURIComponent(id)+'/reupload',{method:'POST',headers:{Authorization:'Bearer '+token},body:JSON.stringify({reason,pauseChat,expectedRequestId})}),
 
-  setTextReviewConsent:(accepted:boolean,entry?:{gender:Gender;localScreenConsent:boolean;adultConfirmed:true;retentionConfirmed:true})=>requestJson<{profile:VisitorPublicProfile}>('/api/chat/text-review-consent',{method:'POST',body:JSON.stringify({accepted,version:TEXT_REVIEW_POLICY_VERSION,entry})}),
+  saveDeclaredArea:(location:LocationDeclaration)=>requestJson<{ok:boolean}>('/api/session/declared-area',{method:'POST',body:JSON.stringify(location)}),
+  setTextReviewConsent:(accepted:boolean,entry?:{gender:Gender;localScreenConsent:boolean;adultConfirmed:true;retentionConfirmed:true;location:LocationDeclaration})=>requestJson<{profile:VisitorPublicProfile}>('/api/chat/text-review-consent',{method:'POST',body:JSON.stringify({accepted,version:TEXT_REVIEW_POLICY_VERSION,entry})}),
   getLiveReviewAudit:(token:string)=>requestJson<{audits:LiveTextReviewAudit[]}>('/api/admin/live-review-audit',{headers:{Authorization:'Bearer '+token}}),
   getLiveReview:(roomId:string)=>requestJson<{review:LiveReviewStatus|null}>('/api/chat/live-review?'+new URLSearchParams({roomId})),
   respondLiveReview:(roomId:string,reviewId:string,decision:'stop')=>requestJson<{review:LiveReviewStatus|null}>('/api/chat/live-review',{method:'POST',body:JSON.stringify({roomId,reviewId,decision})}),

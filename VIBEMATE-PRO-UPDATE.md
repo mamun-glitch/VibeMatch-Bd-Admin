@@ -23,3 +23,9 @@ Existing text eligibility, consent, deterministic moderation and custom rules ap
 ## Rollback
 
 Turn VibeMate Pro OFF in Vibe Control. This cancels in-flight companion work and removes its game state while leaving the real queue available. Lockdown, text-chat disable, consent withdrawal, verification rejection, ban, departure and disconnect override Pro. If a deployment has other problems, return to the prior reviewed commit with the existing deployment/backup procedure. Do not overwrite the live database or secrets.
+
+## Admin master access and declared neighbourhood
+
+The VibeMate Pro switch is directly in Vibe Control > Master access. Switching Off ends existing AI sessions and games immediately; switching On restores the five-second fallback without restarting the service. The introduction shows the supplied logo, "Meet VibeMate Pro™", "Experience next-level AI testing by Team VibeX 52." and Start Chat; a concise AI testing label remains in the conversation.
+
+New visitors fill Country, City / District, and Area / Neighbourhood in the existing entry acceptance screen. This is manually declared, not GPS, does not request browser location permission, and must not contain a private home or street address. Authorized admin visitor and live visitor tables show the declared locality beside the existing network country, explicitly marked self-reported. Existing visitors can update their own declared location from Privacy Settings; they are not forced to re-verify. The data is stored in the visitor account, never in a public profile or peer payload, and removed from the active account on consent withdrawal or deletion. Network-estimated locality remains distinct and temporary. Existing backups may still contain previous data until rotated.

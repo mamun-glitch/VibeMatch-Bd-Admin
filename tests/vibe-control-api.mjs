@@ -53,7 +53,7 @@ try{
  const ann=await admin('announcements','POST',{text:'Maintenance update',emergency:true,startsAt:Date.now(),endsAt:Date.now()+60000});
  assert.equal(ann.status,200);assert.equal((await publicNotices()).data.announcements.length,1);
  assert.equal((await admin('announcements/'+ann.data.announcement.id,'DELETE')).status,200);assert.equal((await publicNotices()).data.announcements.length,0);
- const consent=await request('/api/chat/text-review-consent',{method:'POST',cookie,body:{accepted:true,version:'2026-12-21-text-review-v1',entry:{gender:'prefer_not_to_say',localScreenConsent:false,adultConfirmed:true,retentionConfirmed:true}}});assert.equal(consent.status,200);assert.equal((await boot(cookie)).data.profile.entryAcceptance.gender,'prefer_not_to_say');
+ const consent=await request('/api/chat/text-review-consent',{method:'POST',cookie,body:{accepted:true,version:'2026-12-21-text-review-v1',entry:{gender:'prefer_not_to_say',localScreenConsent:false,adultConfirmed:true,retentionConfirmed:true,location:{countryCode:'BD',district:'Dhaka',area:'Mugda'}}}});assert.equal(consent.status,200);assert.equal((await boot(cookie)).data.profile.entryAcceptance.gender,'prefer_not_to_say');
  const image='data:image/png;base64,'+Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(180)]).toString('base64');
  const submitted=await request('/api/verify/selfie',{method:'POST',cookie,body:{gender:'prefer_not_to_say',imageDataUrl:image,consentConfirmed:true,retentionConsentConfirmed:true,localScreenConsentConfirmed:false,turnstileToken:'valid'}});
  assert.equal(submitted.status,202);

@@ -21,6 +21,7 @@ import {RateLimiter,CHAT_MESSAGE_LIMIT,WS_EVENT_LIMIT,REPORT_SUBMISSION_LIMIT,PO
 import {createTrustedProxy} from './server/proxy.ts';
 import {validateTurnstileToken} from './server/turnstile.ts';
 import { TEXT_REVIEW_POLICY_VERSION } from './shared/types.ts';
+import {COUNTRY_CODES,validLocality} from './shared/declared-area.ts';
 import { GENDER_OPTIONS } from './shared/types.ts';
 import cookieParser from 'cookie-parser';
 import 'dotenv/config';
@@ -282,6 +283,7 @@ function buildLivePresenceSnapshot() {
         displayHandle: visitor.displayHandle,
         country: visitor.country,
         adminArea: store.getAdminArea(id),
+        declaredArea: visitor.declaredArea,
         gender: visitor.gender,
         verified: visitor.verified,
         currentView: meta.currentView,
@@ -1443,13 +1445,29 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  const locationSchema=z.object({
+    countryCode:z.string().refine(code=>COUNTRY_CODES.has(code)),
+    district:z.string().trim().refine(validLocality),
+    area:z.string().trim().refine(validLocality),
+  }).strict();
+  // Existing visitors may update their own declared neighbourhood in Privacy Settings.
+  app.post('/api/session/declared-area',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req);
+    if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
+    const key='declared-area:'+id;
+    if(!withinRate(key,10,60000)){rateLimitReply(res,key);return;}
+    const parsed=locationSchema.safeParse(req.body);
+    if(!parsed.success){res.status(400).json({error:'Enter your country, city/district and neighbourhood only.'});return;}
+    if(!store.setDeclaredArea(id,parsed.data)){res.status(403).json({error:'Accept the current policy first.'});return;}
+    res.setHeader('Cache-Control','private, no-store');res.json({ok:true});
+  });
   // Explicit opt-in to stranger text moderation. Audio/video are never included.
   app.post('/api/chat/text-review-consent',(req,res)=>{
     const id=extractVisitorIdFromRequest(req);
     if(!id||!store.getVisitor(id)){res.status(401).json({error:'Visitor session required.'});return;}
-    const p=z.object({accepted:z.boolean(),version:z.literal(TEXT_REVIEW_POLICY_VERSION),entry:z.object({gender:z.enum(GENDER_OPTIONS),localScreenConsent:z.boolean(),adultConfirmed:z.literal(true),retentionConfirmed:z.literal(true)}).optional()}).safeParse(req.body);
+    const p=z.object({accepted:z.boolean(),version:z.literal(TEXT_REVIEW_POLICY_VERSION),entry:z.object({gender:z.enum(GENDER_OPTIONS),localScreenConsent:z.boolean(),adultConfirmed:z.literal(true),retentionConfirmed:z.literal(true),location:locationSchema}).optional()}).safeParse(req.body);
     if(!p.success){res.status(400).json({error:'Review the current text moderation policy.'});return;}
-    if(!store.setTextReviewConsent(id,p.data.accepted,p.data.entry?{gender:p.data.entry.gender,localScreenConsent:p.data.entry.localScreenConsent}:undefined)){res.status(404).json({error:'Visitor unavailable.'});return;}
+    if(!store.setTextReviewConsent(id,p.data.accepted,p.data.entry?{gender:p.data.entry.gender,localScreenConsent:p.data.entry.localScreenConsent,location:p.data.entry.location}:undefined)){res.status(404).json({error:'Visitor unavailable.'});return;}
     if(!p.data.accepted){
       notifyWatch(vibeWatch.endVisitor(id));
       removeFromQueues(id);

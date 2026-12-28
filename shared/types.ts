@@ -1,4 +1,5 @@
 import type {Avatar,Interest,Receipt} from './experience';
+import type {DeclaredArea} from './declared-area';
 import type {PublicBadge,ControlData,ManualBadge} from './control';
 export const GENDER_OPTIONS = ['male','female','prefer_not_to_say'] as const;
 export type Gender = typeof GENDER_OPTIONS[number];
@@ -319,6 +320,7 @@ export interface LiveSpectatorRecord {
   displayHandle: string;
   country: CountryInfo;
   adminArea?: AdminArea;
+  declaredArea?: DeclaredArea;
   gender: Gender | null;
   verified: boolean;
   currentView: string;
@@ -353,6 +355,7 @@ export interface AdminVisitorRecord {
   gender: Gender;
   country: CountryInfo;
   adminArea?: AdminArea;
+  declaredArea?: DeclaredArea;
   verified: boolean;
   trustScore: number;
   hasVerificationPhoto: boolean;
