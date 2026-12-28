@@ -2,7 +2,7 @@ import {randomInt,randomUUID} from 'node:crypto';
 import {VibePlay,GameError} from './vibeplay';
 import {GAME_NAMES,LUDO_FINISH,LUDO_SAFE,type GameAction,type GameKind,type GameView,type Pick} from '../shared/vibeplay';
 import type {ProSnapshot,ProPersona,ProMessage,ProHealth} from '../shared/vibemate-pro';
-import {chooseProLanguage,instantProReply,proIdle,proFallback,proSafeRedirect,proSystemPrompt,usableProReply,type ProLanguage} from './pro-conversation';
+import {chooseProLanguage,instantProReply,proIdle,proFallback,proSafeRedirect,proSystemPrompt,proInferenceLanguage,usableProReply,type ProLanguage} from './pro-conversation';
 export const PRO_WAIT_MS=15_000;
 export const PRO_MODEL='gemma3:4b';
 const MODEL_URL='http://127.0.0.1:11434';
@@ -85,7 +85,7 @@ export class VibeMatePro{
    const outputAllowed=await this.o.moderate(answer,s.recentOutput,id,'output');
    if(!this.valid(s))return;
    if(!outputAllowed)answer=proSafeRedirect(s.language);
-   else if(generated&&!usableProReply(answer,s.language))answer=proFallback(s.language,false);
+   else if(generated&&!usableProReply(answer,proInferenceLanguage(s.language)))answer=proFallback(s.language,false);
    s.recentOutput=[...s.recentOutput,answer].slice(-10);this.append(s,'assistant',answer);
   }catch{if(this.valid(s))s.error='AI companion is temporarily unavailable. Try a game.';}
   finally{s.busy=false;this.publish(s);}

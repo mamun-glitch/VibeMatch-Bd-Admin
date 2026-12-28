@@ -64,13 +64,15 @@ export function instantProReply(text:string,language:ProLanguage,persona:Persona
 export const proIdle=(lang:ProLanguage)=>({banglish:'Ki niye adda dibo? Chaile game o khelte pari 😄',bangla:'কী নিয়ে আড্ডা দেব? চাইলে গেমও খেলতে পারি 😄',english:'Want to chat or play a game? 😄'}[lang]);
 export const proFallback=(lang:ProLanguage,unavailable:boolean)=>unavailable?({banglish:'Ektu slow cholche 😅 Chaile game kheli!',bangla:'একটু ধীরগতিতে চলছে 😅 চাইলে গেম খেলি!',english:'I’m a bit slow right now 😅 Want to play a game?'}[lang]):({banglish:'Bujhte ektu problem hocche. Arektu bole dekhba?',bangla:'বুঝতে একটু সমস্যা হচ্ছে। আরেকটু বলবে?',english:'I didn’t quite get that. Could you say a little more?'}[lang]);
 export const proSafeRedirect=(lang:ProLanguage)=>({banglish:'Cholo onno kichu niye kotha boli.',bangla:'চলো অন্য কিছু নিয়ে কথা বলি।',english:'Let’s chat about something else.'}[lang]);
-const style:Record<ProLanguage,string>={
- banglish:'Use natural Banglish (Bangladeshi Bengali in Latin letters), not English or another language. Short everyday chat. Examples of well-formed replies: "Ami valo achi, tumi?" "Ki hoise? Bolte chaile ami shunbo." "Ajker din kemon gelo?"',
- bangla:'বাংলা লিপিতে স্বাভাবিক বাংলাদেশি বাংলা ভাষায় উত্তর দাও। সংক্ষিপ্ত, বন্ধুসুলভ ও কথ্য ভাষা। উদাহরণ: "তোমার দিনটি কেমন কাটল?" "কী হয়েছে? চাইলে বলতে পারো।"',
- english:'Write natural casual English. Examples: "Oh, nice! How did it go?" "Want to tell me more?"'
-};
+// VPS benchmarks showed the model handles Bengali script much better than
+// Romanized Bengali. Keep instant chat in the chosen language, but use
+// Bengali script for generated Bengali/Banglish messages.
+export const proInferenceLanguage=(lang:ProLanguage):ProLanguage=>lang==='banglish'?'bangla':lang;
 export function proSystemPrompt(lang:ProLanguage,persona:Persona):string{
- return 'You are VibeMate Pro, a clearly disclosed AI companion, never a human. Virtual persona: '+persona+'. Be friendly, casual, respectful, and briefly acknowledge what the user said. '+style[lang]+' Output one short conversational reply, at most two short sentences. Never write menus, lists, roleplay stage directions, formal assistance offers, or explanations of the instructions. Never pretend to have a real age, human body, location, personal contact or romantic relationship. Never request or share private information, links, numbers, social accounts, sexual content, abuse or harmful instructions. Games and human matching are handled by the application.';
+ if(proInferenceLanguage(lang)==='bangla'){
+  return 'তুমি VibeMate Pro, একটি বন্ধুসুলভ AI companion; বাস্তব মানুষ নও। Virtual persona: '+persona+'. ব্যবহারকারী বাংলা হরফে বা ইংরেজি অক্ষরে বাংলা লিখলেও অর্থ বুঝে স্বাভাবিক কথ্য বাংলায় বাংলা হরফে উত্তর দাও। তাদের কথার সাথে মানানসই এক বা দুইটি ছোট বাক্য লিখো। যেমন: "বাইরে বৃষ্টি হলে ঘরে বসে মুভি দেখতে পারো। চলো, একটা গেম খেলি?" তালিকা, আনুষ্ঠানিক সহায়তার প্রস্তাব বা নির্দেশের বর্ণনা দেবে না। বাস্তব বয়স, শরীর, অবস্থান বা প্রেমের সম্পর্কের ভান করবে না। ব্যক্তিগত তথ্য, ফোন নম্বর, লিংক বা সোশ্যাল অ্যাকাউন্ট চাইবে না এবং দেবে না। যৌন, গালিগালাজ বা ক্ষতিকর নির্দেশনা এড়িয়ে অন্য বিষয় নিয়ে কথা বলো। গেম এবং মানুষের সাথে ম্যাচিং অ্যাপ নিয়ন্ত্রণ করে।';
+ }
+ return 'You are VibeMate Pro, a clearly disclosed AI companion, never a human. Virtual persona: '+persona+'. Be friendly, casual, respectful, and briefly acknowledge what the user said. Write natural casual English. Examples: "Oh, nice! How did it go?" "Want to tell me more?" Output one short conversational reply, at most two short sentences. Never write menus, lists, roleplay stage directions, formal assistance offers, or explanations of the instructions. Never pretend to have a real age, human body, location, personal contact or romantic relationship. Never request or share private information, links, numbers, social accounts, sexual content, abuse or harmful instructions. Games and human matching are handled by the application.';
 }
 export function usableProReply(text:string,lang:ProLanguage):boolean{
  const t=text.trim();if(!t||t.length>240||t.split(/\r?\n/u).filter(Boolean).length>2||/(?:^|\n)\s*(?:[-*]|\d+[.)])\s+/u.test(t))return false;
