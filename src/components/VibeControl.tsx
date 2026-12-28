@@ -93,8 +93,8 @@ export function VibeControl({data,selected,onSelect,onConfig,user,refresh}:{data
    </section>
    <section className="vc-panel space-y-3">
      <div className="flex flex-wrap justify-between gap-3 items-center"><div><h3 className="text-sm font-semibold">VibeMate Pro · AI Companion</h3><p className="mt-1 text-xs text-slate-400">Offer an AI companion after 15 seconds without a human match. Human matching stays active.</p></div><button type="button" disabled={busy} className={'vc-switch '+(c.vibeMateProEnabled?'vc-switch-on':'')} onClick={()=>void change('vibeMateProEnabled',!!c.vibeMateProEnabled,'VibeMate Pro')}><span>VibeMate Pro</span><span className="vc-pill">{c.vibeMateProEnabled?'On':'Off'}</span></button></div>
-     <div className="grid grid-cols-2 md:grid-cols-3 gap-2"><div className="vc-stat"><span>Companion sessions</span><strong>{data.vibeMatePro?.activeSessions??0}</strong></div><div className="vc-stat"><span>Local model</span><strong>{data.vibeMatePro?.modelState??'unknown'}</strong></div><div className="vc-stat"><span>Model name</span><strong>{data.vibeMatePro?.model??'qwen2.5:1.5b'}</strong></div></div>
-     <p className="text-xs text-slate-400">No external AI API; offline mode supports basic chat and games. AI sessions do not affect trust points or call eligibility.</p>
+     <div className="grid grid-cols-2 md:grid-cols-3 gap-2"><div className="vc-stat"><span>Companion sessions</span><strong>{data.vibeMatePro?.activeSessions??0}</strong></div><div className="vc-stat"><span>Local model</span><strong>{data.vibeMatePro?.modelState??'unknown'}</strong></div><div className="vc-stat"><span>Model name</span><strong>{data.vibeMatePro?.model??'gemma3:4b'}</strong></div></div>
+     <p className="text-xs text-slate-400">Quick everyday chat and games work without model inference. Complex replies use local AI only. AI sessions do not affect trust points or call eligibility.</p>
    </section>
    <section className="vc-panel space-y-3">
      <h3 className="flex items-center gap-2 text-sm font-semibold"><Server className="h-4 w-4 text-cyan-300"/> Server recovery</h3>

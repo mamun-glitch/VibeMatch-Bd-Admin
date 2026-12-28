@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import {VibeMatePro,PRO_WAIT_MS,PRO_MODEL,proPersona,proGameIntent} from '../server/vibemate-pro.ts';
 import {GAME_KINDS} from '../shared/vibeplay.ts';
-assert.equal(PRO_WAIT_MS,15000);assert.equal(proPersona('male'),'female');assert.equal(proPersona('female'),'male');assert.equal(proPersona('prefer_not_to_say'),'neutral');
+import {chooseProLanguage,instantProReply,usableProReply,proSystemPrompt} from '../server/pro-conversation.ts';
+assert.equal(PRO_WAIT_MS,15000);assert.equal(PRO_MODEL,'gemma3:4b');assert.equal(proPersona('male'),'female');assert.equal(proPersona('female'),'male');assert.equal(proPersona('prefer_not_to_say'),'neutral');
 assert.equal(proGameIntent('Ludo kheli'),'ludo');assert.equal(proGameIntent('play tic tac toe'),'tic_tac_toe');assert.equal(proGameIntent('RPS'),'rock_paper_scissors');assert.equal(proGameIntent("I don't want to play Ludo"),null);
 let clock=1_000_000,events=[],active=true,enabled=[...GAME_KINDS],requests=[];
 let release,entered;const pending=new Promise(r=>entered=r);
@@ -11,12 +12,21 @@ const pro=new VibeMatePro({now:()=>clock,eligible:()=>active,send:(id,event)=>ev
  const p=JSON.parse(opts.body);requests.push(p);
  assert.equal(p.model,PRO_MODEL);assert.equal(p.stream,false);assert.equal(p.options.num_thread,1);assert.match(p.messages[0].content,/AI companion/);
  if(p.messages.at(-1).content==='wait'){entered();return new Promise(r=>release=()=>{assert.equal(opts.signal.aborted,true);r(Response.json({message:{content:'late'}}));});}
- return Response.json({message:{content:p.messages.at(-1).content==='unsafe'?'BLOCK':'Hello friend!'}});
+ return Response.json({message:{content:p.messages.at(-1).content==='unsafe'?'BLOCK':p.messages.at(-1).content==='Banglish example please bolo'?'Acho kalmeye, howai. Ama kemon acho?':'Sounds fun! Tell me more.'}});
 }});
 const lastState=()=>events.filter(e=>e.type==='pro:state').at(-1).state;
-pro.start('a','male');let s=lastState();assert.equal(s.persona,'female');assert.match(s.messages[0].content,/AI companion/);const sid=s.sessionId;
-await pro.chat('a',sid,'hello');assert.equal(lastState().messages.at(-1).content,'Hello friend!');
-await pro.chat('a',sid,'BLOCK');assert.match(lastState().error,/blocked/);assert.equal(requests.length,1);
+pro.start('a','male');let s=lastState();assert.equal(s.persona,'female');assert.equal(s.messages[0].content,'Hey! 👋');const sid=s.sessionId;
+await pro.chat('a',sid,'hello');assert.equal(lastState().messages.at(-1).content,'Hey! Ki obostha? 😊');
+await pro.chat('a',sid,'Kemon aso?');assert.match(lastState().messages.at(-1).content,/Valo achi/);
+await pro.chat('a',sid,'Ki koro?');assert.match(lastState().messages.at(-1).content,/chat kortesi/);
+await pro.chat('a',sid,'Amr valo lagtese na');assert.match(lastState().messages.at(-1).content,/ki hoise/);
+await pro.chat('a',sid,'কেমন আছো?');assert.match(lastState().messages.at(-1).content,/ভালো আছি/);
+await pro.chat('a',sid,'How are you?');assert.match(lastState().messages.at(-1).content,/Doing well/);
+assert.equal(requests.length,0,'everyday messages must bypass model inference');
+await pro.chat('a',sid,'BLOCK');assert.match(lastState().error,/blocked/);assert.equal(requests.length,0);
+await pro.chat('a',sid,'Tell me about movies');assert.equal(lastState().messages.at(-1).content,'Sounds fun! Tell me more.');assert.equal(requests.length,1);
+assert.match(requests[0].messages[0].content,/casual English/);
+await pro.chat('a',sid,'Banglish example please bolo');assert.match(lastState().messages.at(-1).content,/Bujhte ektu problem/);assert.match(requests.at(-1).messages[0].content,/natural Banglish/);
 await pro.chat('a',sid,'unsafe');assert.notEqual(lastState().messages.at(-1).content,'BLOCK');
 clock+=45001;pro.tick();const n=lastState().messages.length;pro.tick();assert.equal(lastState().messages.length,n);
 await pro.chat('a',sid,'Tic Tac Toe');let g=pro.gameState('a',sid).game;assert.equal(g.status,'playing');assert.equal(g.you,0);g=pro.gameAction('a',sid,{action:'move',id:g.id,revision:g.revision,index:0}).game;assert.equal(g.board.cells.filter(x=>x!==null).length,2);
@@ -27,4 +37,8 @@ await pro.chat('a',sid,'Ludo kheli');g=pro.gameState('a',sid).game;for(let i=0;i
 enabled=['tic_tac_toe'];pro.refreshGames();await pro.chat('a',sid,'Ludo');assert.match(lastState().messages.at(-1).content,/available/);
 const chat=pro.chat('a',sid,'wait');await pending;pro.end('a');release();await chat;assert.equal(events.at(-1).type,'pro:ended');assert.throws(()=>pro.gameState('a',sid),/ended/);
 pro.start('b','female');assert.equal(lastState().persona,'male');assert.equal(lastState().messages.length,1);active=false;pro.tick();assert.equal(events.at(-1).type,'pro:ended');
+assert.equal(chooseProLanguage('Hi','banglish'),'banglish');assert.equal(chooseProLanguage('Kemon acho?'),'banglish');assert.equal(chooseProLanguage('How are you?'),'english');assert.equal(chooseProLanguage('কী করছো?'),'bangla');assert.equal(chooseProLanguage('Speak in English','banglish'),'english');assert.equal(chooseProLanguage('Banglay bolo','english'),'bangla');
+assert.match(instantProReply('tumi chele na meye','banglish','female'),/female.*AI companion/);assert.equal(instantProReply('I like cricket','english','male'),null);assert.equal(instantProReply('hi my phone number is unknown','english','male'),null);
+assert.equal(usableProReply('Hey! Ki asech?','banglish'),false);assert.equal(usableProReply('How can I assist you today?','english'),false);assert.equal(usableProReply('Ami valo achi!','banglish'),true);assert.equal(usableProReply('Hello friend!','banglish'),false);assert.equal(usableProReply('ভালো আছি।','bangla'),true);assert.match(proSystemPrompt('banglish','male'),/Virtual persona: male/);
+console.log('PASS: language classification, instant natural replies without inference, localized safety and malformed-output guard.');
 console.log('PASS: opposite personas, isolated history, local model request, input/output moderation, one idle prompt, existing VibePlay games, disabled games, cancellation and eligibility.');

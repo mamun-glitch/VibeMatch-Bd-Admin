@@ -2,10 +2,10 @@ import {randomInt,randomUUID} from 'node:crypto';
 import {VibePlay,GameError} from './vibeplay';
 import {GAME_NAMES,LUDO_FINISH,LUDO_SAFE,type GameAction,type GameKind,type GameView,type Pick} from '../shared/vibeplay';
 import type {ProSnapshot,ProPersona,ProMessage,ProHealth} from '../shared/vibemate-pro';
+import {chooseProLanguage,instantProReply,proIdle,proFallback,proSafeRedirect,proSystemPrompt,usableProReply,type ProLanguage} from './pro-conversation';
 export const PRO_WAIT_MS=15_000;
-export const PRO_MODEL='qwen2.5:1.5b';
+export const PRO_MODEL='gemma3:4b';
 const MODEL_URL='http://127.0.0.1:11434';
-const INSTRUCTION='You are VibeMate Pro, a clearly disclosed AI companion, never a real human. Be friendly, playful, respectful and brief, in the user’s language (Bangla, Banglish or English). Do not pretend to have a real age, body, personal location, contact information or romantic relationship. Never request or share private information, links, numbers, social accounts, sexual content, abuse or harmful instructions. Do not claim to perform actions. Games and human matching are handled by the application. Reply in 1-3 short sentences.';
 export function proPersona(gender:unknown):ProPersona{return gender==='male'?'female':gender==='female'?'male':'neutral';}
 export function proGameIntent(text:string):GameKind|null{
  if(/\b(?:not|don.t|no|never)\b|খেলব না|খেলতে চাই না|khelbo na|khelte chai na/iu.test(text))return null;
@@ -16,14 +16,7 @@ export function proGameIntent(text:string):GameKind|null{
  if(/rock[\s-]*paper[\s-]*scissors|\brps\b|রক পেপার/iu.test(text))return 'rock_paper_scissors';
  return null;
 }
-function fallback(t:string):string{
- if(/কেমন|kemon|how are you/iu.test(t))return 'ভালো আছি! তুমি কেমন আছো?';
- if(/bored|boring|বোর/iu.test(t))return 'চলো একটা game খেলি! Tic Tac Toe, RPS অথবা Ludo?';
- if(/^(hi|hello|hey|salam)\b|হ্যালো|সালাম/iu.test(t))return 'Hey! আজকের দিনটা কেমন গেল?';
- if(/game|play|khel|খেল/iu.test(t))return 'Tic Tac Toe, Rock Paper Scissors, অথবা Ludo বেছে নাও।';
- return 'Local AI model এখন ব্যস্ত অথবা offline। চাইলে আমরা game খেলতে পারি!';
-}
-type Session={id:string;userId:string;persona:ProPersona;messages:ProMessage[];recentInput:string[];recentOutput:string[];busy:boolean;abort:AbortController;last:number;nudged:boolean;error:string|null;};
+type Session={id:string;userId:string;persona:ProPersona;language:ProLanguage;messages:ProMessage[];recentInput:string[];recentOutput:string[];busy:boolean;abort:AbortController;last:number;nudged:boolean;error:string|null;};
 type Options={eligible:(id:string)=>boolean;moderate:(text:string,history:string[],id:string,direction:'input'|'output')=>Promise<boolean>;send:(id:string,event:Record<string,unknown>)=>void;games:()=>GameKind[];fetcher?:typeof fetch;now?:()=>number;};
 const wins=[[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
 function score(c:(0|1|null)[],turn:0|1):number{if(wins.some(w=>w.every(i=>c[i]===1)))return 1;if(wins.some(w=>w.every(i=>c[i]===0)))return -1;if(c.every(x=>x!==null))return 0;const vals=c.flatMap((x,i)=>{if(x!==null)return [];const next=c.slice();next[i]=turn;return [score(next,turn===0?1:0)]});return turn===1?Math.max(...vals):Math.min(...vals);}
@@ -36,12 +29,12 @@ export class VibeMatePro{
  private valid(s:Session){return this.sessions.get(s.userId)===s&&this.o.eligible(s.userId)&&!s.abort.signal.aborted;}
  private snapshot(s:Session):ProSnapshot{return {sessionId:s.id,persona:s.persona,messages:s.messages.slice(),busy:s.busy,modelState:this.generating?'busy':this.healthState,error:s.error};}
  private publish(s:Session){if(this.valid(s))this.o.send(s.userId,{type:'pro:state',state:this.snapshot(s)});}
- start(id:string,gender:unknown){if(this.sessions.has(id)||!this.o.eligible(id)||this.sessions.size>=100)return;const s:Session={id:randomUUID(),userId:id,persona:proPersona(gender),messages:[],recentInput:[],recentOutput:[],busy:false,abort:new AbortController(),last:this.now(),nudged:false,error:null};this.sessions.set(id,s);this.append(s,'assistant','Hi! আমি VibeMate Pro, তোমার '+(s.persona==='neutral'?'':s.persona+' ')+'AI companion. গল্প করব, নাকি game খেলব?');this.publish(s);void this.probe();}
+ start(id:string,gender:unknown){if(this.sessions.has(id)||!this.o.eligible(id)||this.sessions.size>=100)return;const s:Session={id:randomUUID(),userId:id,persona:proPersona(gender),language:'banglish',messages:[],recentInput:[],recentOutput:[],busy:false,abort:new AbortController(),last:this.now(),nudged:false,error:null};this.sessions.set(id,s);this.append(s,'assistant','Hey! 👋');this.publish(s);void this.probe();}
  has(id:string){return this.sessions.has(id);}
  sendState(id:string){const s=this.sessions.get(id);if(s)this.publish(s);}
  end(id:string){const s=this.sessions.get(id);if(!s)return;s.abort.abort();this.games.endKey('pro:'+s.id);this.sessions.delete(id);this.o.send(id,{type:'pro:ended',sessionId:s.id});}
  endAll(){for(const id of this.sessions.keys())this.end(id);}
- tick(){for(const [id,s] of this.sessions){if(!this.valid(s)){this.end(id);continue;}if(!s.nudged&&!s.busy&&this.now()-s.last>=45000){const game=this.gameView(s);if(game?.status!=='playing'&&game?.status!=='invited'){s.nudged=true;this.append(s,'assistant','চাইলে আমরা একটা game খেলতে পারি, বা গল্প করতে পারি!');this.publish(s);}}}}
+ tick(){for(const [id,s] of this.sessions){if(!this.valid(s)){this.end(id);continue;}if(!s.nudged&&!s.busy&&this.now()-s.last>=45000){const game=this.gameView(s);if(game?.status!=='playing'&&game?.status!=='invited'){s.nudged=true;this.append(s,'assistant',proIdle(s.language));this.publish(s);}}}}
  private require(id:string,sessionId:unknown){const s=this.sessions.get(id);if(!s||s.id!==sessionId||!this.valid(s))throw new GameError('AI companion session ended.');return s;}
  private touch(s:Session){s.last=this.now();s.nudged=false;}
  private members(s:Session):[string,string]{return [s.userId,'ai:'+s.id];}
@@ -68,21 +61,31 @@ export class VibeMatePro{
    const allowed=await this.o.moderate(text,s.recentInput,id,'input');s.recentInput=[...s.recentInput,text].slice(-10);
    if(!this.valid(s))return;
    if(!allowed){s.error='Message blocked by VibeMatch safety rules.';return;}
+   s.language=chooseProLanguage(text,s.language);
+   const lastReply=s.messages.filter(m=>m.role==='assistant').at(-1)?.content??'';
    this.append(s,'user',text);
    const game=proGameIntent(text);
-   if(game){if(!this.o.games().includes(game)){this.append(s,'assistant','এই game এখন available নয়। অন্য game খেলবে?');return;}
-    try{this.gameAction(id,sid,{action:'invite',kind:game});this.append(s,'assistant','Challenge accepted! চলো '+GAME_NAMES[game]+' খেলি।');}catch{this.append(s,'assistant','আগের game শেষ করে আবার শুরু করো।');}return;
+   if(game){
+    const unavailable={banglish:'Ei game ta ekhon available na. Onno game khelba?',bangla:'এই গেম এখন চালু নেই। অন্য গেম খেলবে?',english:'That game is unavailable right now. Want to play another?'}[s.language];
+    const started={banglish:'Cholo! '+GAME_NAMES[game]+' kheli 😄',bangla:'চলো! '+GAME_NAMES[game]+' খেলি 😄',english:'Let’s play '+GAME_NAMES[game]+'! 😄'}[s.language];
+    const existing={banglish:'Ager game ta shesh kore notun game shuru kori.',bangla:'আগের গেম শেষ করে নতুন গেম শুরু করি।',english:'Finish the current game first, then we can start another.'}[s.language];
+    if(!this.o.games().includes(game)){this.append(s,'assistant',unavailable);return;}
+    try{this.gameAction(id,sid,{action:'invite',kind:game});this.append(s,'assistant',started);}catch{this.append(s,'assistant',existing);}return;
    }
-   let answer=fallback(text);
-   // Single bounded generation, no remote API, no model-selected URLs/models.
-   if(!this.generating){
+   // Common chat does not invoke the model. This keeps greetings quick even
+   // on CPU-only hosts, while complex questions still use local inference.
+   const instant=instantProReply(text,s.language,s.persona,lastReply);
+   let answer=instant??proFallback(s.language,true);
+   let generated=false;
+   if(instant===null&&!this.generating){
     this.generating=true;
-    try{const response=await this.fetcher(MODEL_URL+'/api/chat',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},signal:AbortSignal.any([s.abort.signal,AbortSignal.timeout(25000)]),body:JSON.stringify({model:PRO_MODEL,stream:false,keep_alive:'30s',options:{num_ctx:1024,num_predict:80,num_thread:1,temperature:0.7},messages:[{role:'system',content:INSTRUCTION+' Virtual persona: '+s.persona+'.'},...s.messages.slice(-10).map(({role,content})=>({role,content}))]})});if(!response.ok)throw Error('Local model unavailable');const result=await response.json();if(typeof result.message?.content!=='string'||!result.message.content.trim()||result.message.content.length>500)throw Error('Invalid local reply');answer=result.message.content.trim();this.healthState='ready';}catch{if(!s.abort.signal.aborted)this.healthState='offline';}finally{this.generating=false;}
+    try{const response=await this.fetcher(MODEL_URL+'/api/chat',{method:'POST',redirect:'error',headers:{'content-type':'application/json'},signal:AbortSignal.any([s.abort.signal,AbortSignal.timeout(25000)]),body:JSON.stringify({model:PRO_MODEL,stream:false,keep_alive:'30s',options:{num_ctx:1024,num_predict:64,num_thread:1,temperature:0.35},messages:[{role:'system',content:proSystemPrompt(s.language,s.persona)},...s.messages.slice(-10).map(({role,content})=>({role,content}))]})});if(!response.ok)throw Error('Local model unavailable');const result=await response.json();if(typeof result.message?.content!=='string'||!result.message.content.trim()||result.message.content.length>500)throw Error('Invalid local reply');answer=result.message.content.trim();generated=true;this.healthState='ready';}catch{if(!s.abort.signal.aborted)this.healthState='offline';}finally{this.generating=false;}
    }
    if(!this.valid(s))return;
    const outputAllowed=await this.o.moderate(answer,s.recentOutput,id,'output');
    if(!this.valid(s))return;
-   if(!outputAllowed)answer='চলো অন্য কোনো বিষয় নিয়ে কথা বলি, অথবা game খেলি।';
+   if(!outputAllowed)answer=proSafeRedirect(s.language);
+   else if(generated&&!usableProReply(answer,s.language))answer=proFallback(s.language,false);
    s.recentOutput=[...s.recentOutput,answer].slice(-10);this.append(s,'assistant',answer);
   }catch{if(this.valid(s))s.error='AI companion is temporarily unavailable. Try a game.';}
   finally{s.busy=false;this.publish(s);}
