@@ -172,7 +172,7 @@ const SAFE_VISITOR_ID = /^vm_[a-f0-9]{8,32}$/;
 const DEFAULT_CONFIG: PlatformConfig = {
   verificationMode: 'hybrid',
   limitedLobbyEnabled: true,
-  gameTicTacToe:true,gameRockPaperScissors:true,gameLudo:true,watchTogether:true,
+  gameTicTacToe:true,gameRockPaperScissors:true,gameLudo:true,watchTogether:true,vibeMateProEnabled:false,
   turnWarningGB: 700,
   turnCutoffGB: 800,
   turnBudgetPaused: false,

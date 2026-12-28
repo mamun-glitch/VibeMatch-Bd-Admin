@@ -3,6 +3,7 @@ import {DisplayMonitor} from './server/display-monitor';
 import {DISPLAY_SOURCES,type DisplayItem} from './shared/display-monitor';
 import {SELFIE_REJECTION_REASONS,type VisitorNotice,type AdminSupportMessage} from './shared/types';
 import {VibePlay,GameError} from './server/vibeplay';
+import {VibeMatePro,PRO_WAIT_MS} from './server/vibemate-pro';
 import {VibeWatch,WatchError} from './server/vibewatch';
 import {WATCH_MAX_SECONDS,YOUTUBE_VIDEO_ID,type WatchAction} from './shared/vibewatch';
 import {GAME_KINDS,type GameKind,type GameContext,type GameAction} from './shared/vibeplay';
@@ -148,6 +149,22 @@ function recordServed(req:Request,items:DisplayItem[]){
 }
 setInterval(()=>displays.sweep(id=>!!store.getVisitor(id)),60000).unref();
 const enabledGames=():GameKind[]=>GAME_KINDS.filter(k=>store.getConfig()[k==='tic_tac_toe'?'gameTicTacToe':k==='rock_paper_scissors'?'gameRockPaperScissors':'gameLudo']!==false);
+// AI companions are not real visitor accounts or human rooms. Keep them in
+// the text queue and never call human trust, feedback, call or friend logic.
+const proEligible=(id:string)=>store.getConfig().vibeMateProEnabled===true&&!store.getConfig().matchingPaused&&queues.text.includes(id)&&!userRoom.has(id)&&!!clients.get(id)?.size&&modeAllowed('text',id)&&store.hasTextReviewConsent(id);
+const pro=new VibeMatePro({
+ eligible:proEligible,games:enabledGames,send:sendToVisitor,
+ moderate:async(text,recent,id,direction)=>{
+  const result=await evaluateMessageSafety({text,recentSenderMessages:recent,channel:'text',strictness:store.getConfig().strictness,customRules:store.getCustomRules()});
+  // Do not create a fabricated peer/account or a trust event. Apply existing
+  // moderation penalties to real visitor attempts, never to model output.
+  if(direction==='input'&&!result.decision.allowed&&result.decision.detectedBy!=='unavailable'&&proEligible(id)){
+   const penalty=store.recordViolation(id,result.decision.severity==='none'?'medium':result.decision.severity,result.decision.reason);
+   if(penalty.autoSuspended){stopParticipantChat(id);sendToVisitor(id,{type:'safety:terminated',reason:result.decision.reason,autoSuspended:true,bannedUntil:penalty.banUntil});}
+  }
+  return result.decision.allowed;
+ }
+});
 const friendChatHistory = new Map<string, Map<string, string[]>>(); // friendshipId -> senderId -> recent texts
 const activeFriendCalls = new Map<string, ManagedCall & {friendshipId:string}>();
 const activeRoomCalls = new Map<string, ManagedCall>();
@@ -424,6 +441,7 @@ function buildFriendsList(visitorId: string): FriendSummary[] {
 }
 
 function removeFromQueues(visitorId: string) {
+  pro.end(visitorId);
   queueJoinedAt.delete(visitorId);
   for (const mode of ['text', 'voice', 'video'] as ChatMode[]) {
     queues[mode] = queues[mode].filter((id) => id !== visitorId);
@@ -487,7 +505,7 @@ function tryMatchInQueue(mode: ChatMode) {
   for (let i = q.length - 1; i >= 0; i--) {
     const id = q[i];
     if ((clients.get(id)?.size || 0) === 0 || userRoom.has(id) || !modeAllowed(mode,id)||!store.hasTextReviewConsent(id)) {
-      q.splice(i, 1);queueJoinedAt.delete(id);
+      q.splice(i, 1);queueJoinedAt.delete(id);pro.end(id);
     }
   }
 
@@ -511,6 +529,8 @@ function tryMatchInQueue(mode: ChatMode) {
       // Remove matched pair
       q.splice(j, 1);
       q.splice(i, 1);queueJoinedAt.delete(aId);queueJoinedAt.delete(bId);
+      // The synchronous human match wins before a companion reply can arrive.
+      pro.end(aId);pro.end(bId);
 
       const roomId = generateId('rm');
       const room: ActiveRoom = {
@@ -623,7 +643,17 @@ async function startServer() {
   const assuranceBridge=new AssuranceBridge();
   const limitedLobby=new LimitedLobby();
   setInterval(()=>limitedLobby.prune(),60_000).unref();
-  setInterval(()=>{if(queues.text.length>=2){const n=queues.text.length;tryMatchInQueue('text');if(queues.text.length!==n)broadcastOnlineStats();}},1000).unref();
+  setInterval(()=>{
+    if(queues.text.length>=2){const n=queues.text.length;tryMatchInQueue('text');if(queues.text.length!==n)broadcastOnlineStats();}
+    for(const id of queues.text.slice())if(pro.has(id)&&(!modeAllowed('text',id)||!store.hasTextReviewConsent(id)||!clients.get(id)?.size)){removeFromQueues(id);sendToVisitor(id,{type:'queue:left'});}
+    pro.tick();
+    if(store.getConfig().vibeMateProEnabled===true&&!store.getConfig().matchingPaused){
+      for(const id of queues.text)if(proEligible(id)&&Date.now()-(queueJoinedAt.get(id)??Date.now())>=PRO_WAIT_MS&&!pro.has(id)){
+        pro.start(id,store.getVisitor(id)?.gender);
+      }
+      void pro.probe();
+    }
+  },1000).unref();
   // Separate from stranger matching: unverified users can only post server-owned
   // phrases to the anonymous group. No verified account, held or banned account
   // can use this channel as an alternate route to contacts or trust rewards.
@@ -700,6 +730,7 @@ async function startServer() {
   function applyPlatformControls(){
     const c=store.getConfig();
     const closed=platformClosed(c);
+    if(c.vibeMateProEnabled!==true||closed||c.textChatDisabled||c.matchingPaused)pro.endAll();
     if(closed||c.textChatDisabled||c.matchingPaused)for(const id of getOnlineSet()){if(isVisitorInQueue(id))sendToVisitor(id,{type:'queue:left'});removeFromQueues(id);}
     if(closed||c.textChatDisabled){for(const id of getOnlineSet())stopParticipantChat(id);}
     if(closed||c.textChatDisabled||!c.limitedLobbyEnabled)limitedLobby.clear();
@@ -1034,6 +1065,19 @@ async function startServer() {
     z.object({action:z.literal('move'),id:z.string().max(100),revision:z.number().int().positive(),index:z.number().int().min(0).max(8)}).strict(),
     z.object({action:z.literal('pick'),id:z.string().max(100),revision:z.number().int().positive(),pick:z.enum(['rock','paper','scissors'])}).strict(),
   ]);
+  app.get('/api/pro/games',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req),sid=z.string().uuid().safeParse(req.query.sessionId);
+    if(!id||!sid.success){res.status(400).json({error:'AI companion session required.'});return;}
+    if(!withinRate('game-state:'+id,120,60000)){rateLimitReply(res,'game-state:'+id,'Game sync paused.','GAME_RATE_LIMITED');return;}
+    try{res.setHeader('Cache-Control','private, no-store');res.json(pro.gameState(id,sid.data));}catch(e){if(e instanceof GameError){res.status(403).json({error:e.message});return;}throw e;}
+  });
+  app.post('/api/pro/games',(req,res)=>{
+    const id=extractVisitorIdFromRequest(req),p=z.object({sessionId:z.string().uuid(),command:gameAction}).strict().safeParse(req.body);
+    if(!id||!p.success){res.status(400).json({error:'Invalid AI game action.'});return;}
+    if(!withinRate('game-action:'+id,90,60000)){rateLimitReply(res,'game-action:'+id,'Game actions paused.','GAME_RATE_LIMITED');return;}
+    if((p.data.command.action==='invite'||p.data.command.action==='rematch')&&!withinRate('game-invite:'+id,5,60000)){rateLimitReply(res,'game-invite:'+id,'Please wait before inviting again.','GAME_INVITE_RATE_LIMITED');return;}
+    try{res.setHeader('Cache-Control','private, no-store');res.json(pro.gameAction(id,p.data.sessionId,p.data.command as GameAction));}catch(e){if(e instanceof GameError){res.status(409).json({error:e.message});return;}throw e;}
+  });
   function gamePair(id:string,ctx:{roomId?:string;friendshipId?:string}){
     const peer=callPeer(id,ctx);
     if(!peer||!modeAllowed('text',id)||!modeAllowed('text',peer)||!store.hasTextReviewConsent(id)||!store.hasTextReviewConsent(peer)||store.isBlockedEitherWay(id,peer))return null;
@@ -1489,6 +1533,7 @@ async function startServer() {
   });
 
   app.get('/api/admin/dashboard', requireAdmin, (req, res) => {
+    void pro.probe();
     try {
     const live = buildLivePresenceSnapshot();
     const snapshot = store.getAdminSnapshot(
@@ -1506,7 +1551,7 @@ async function startServer() {
       }
     );
     res.setHeader('Cache-Control', 'private, no-store');
-    res.json({...snapshot,reports:[...snapshot.reports].sort((a,b)=>reportPriority(b)-reportPriority(a)||a.createdAt.localeCompare(b.createdAt)),control:{health:systemHealth(),restartAvailable,adminRole:getAdminRole((req as Request&{adminUser:VerifiedAdmin}).adminUser.email)??undefined,announcements:store.getAnnouncements(),audit:store.getAdminAudit(),badgeHistory:store.getBadgeHistory(),badges:store.badgeOverview()},turnBudget:currentBudget(),verificationEngine:engineStatus(),limitedLobby:limitedLobby.snapshot()});
+    res.json({...snapshot,reports:[...snapshot.reports].sort((a,b)=>reportPriority(b)-reportPriority(a)||a.createdAt.localeCompare(b.createdAt)),control:{health:systemHealth(),restartAvailable,adminRole:getAdminRole((req as Request&{adminUser:VerifiedAdmin}).adminUser.email)??undefined,announcements:store.getAnnouncements(),audit:store.getAdminAudit(),badgeHistory:store.getBadgeHistory(),badges:store.badgeOverview()},turnBudget:currentBudget(),verificationEngine:engineStatus(),limitedLobby:limitedLobby.snapshot(),vibeMatePro:pro.health()});
     }catch(error){
       console.error('[admin-dashboard] ADMIN_SNAPSHOT_FAILED',error instanceof Error?error.name:'unknown');
       res.status(500).json({error:'Unable to generate the admin snapshot.',code:'ADMIN_SNAPSHOT_FAILED'});
@@ -2027,7 +2072,7 @@ async function startServer() {
   app.patch('/api/admin/config', requireAdmin, async (req: Request, res: Response) => {
     const schema = z.object({
       verificationMode:z.enum(['manual','hybrid','automatic']).optional(),
-      limitedLobbyEnabled:z.boolean().optional(),
+      limitedLobbyEnabled:z.boolean().optional(),vibeMateProEnabled:z.boolean().optional(),
       gameTicTacToe:z.boolean().optional(),gameRockPaperScissors:z.boolean().optional(),gameLudo:z.boolean().optional(),watchTogether:z.boolean().optional(),
       strictness: z.enum(['standard', 'strict', 'maximum']).optional(),
       turnWarningGB: z.number().int().min(1).max(899).optional(),
@@ -2064,7 +2109,7 @@ async function startServer() {
     }
     store.updateConfig(parsed.data);
     if(parsed.data.watchTogether!==undefined){notifyWatch(vibeWatch.sweep(watchValid));notifyWatch(getOnlineSet());}
-    if([parsed.data.gameTicTacToe,parsed.data.gameRockPaperScissors,parsed.data.gameLudo].some(v=>v!==undefined)){vibePlay.sweep((_key,_members,kind)=>enabledGames().includes(kind));for(const id of getOnlineSet())sendToVisitor(id,{type:"game:update"});}
+    if([parsed.data.gameTicTacToe,parsed.data.gameRockPaperScissors,parsed.data.gameLudo].some(v=>v!==undefined)){pro.refreshGames();vibePlay.sweep((_key,_members,kind)=>enabledGames().includes(kind));for(const id of getOnlineSet())sendToVisitor(id,{type:"game:update"});}
     enforceMediaPolicy();
     const updated=store.getConfig();
     applyPlatformControls();
@@ -2269,6 +2314,12 @@ async function startServer() {
         leaveCurrentRoom(visitorId, 'disconnected');
         removeFromQueues(visitorId);
         broadcastOnlineStats();
+        return;
+      }
+
+      if(type==='pro:chat'){
+        if(!withinRate('message:'+visitorId,CHAT_MESSAGE_LIMIT,10000)){sendToVisitor(visitorId,{type:'pro:error',sessionId:msg.sessionId,message:'You are sending messages too quickly.'});return;}
+        try{await pro.chat(visitorId,msg.sessionId,msg.text);}catch(e){if(e instanceof GameError){sendToVisitor(visitorId,{type:'pro:error',sessionId:msg.sessionId,message:e.message});}else console.error('AI companion request failed');}
         return;
       }
 

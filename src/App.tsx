@@ -1,3 +1,5 @@
+import {VibeMateProPanel} from './components/VibeMateProPanel';
+import type {ProSnapshot} from '../shared/vibemate-pro';
 import {ExperienceProvider,useExperience,playVibeSound} from './lib/experience';
 import {VibePreferences} from './components/VibePreferences';
 import {latestReceipt,receiptRank,type Avatar,type Interest,type Receipt} from '../shared/experience';
@@ -103,6 +105,7 @@ function AppContent() {
 
   // Stranger matching state
   const [selectedMode, setSelectedMode] = useState<ChatMode>('text');
+  const [proState,setProState]=useState<ProSnapshot|null>(null);
   const [matchStatus, setMatchStatus] = useState<'idle' | 'waiting' | 'matched' | 'ended'>('idle');
   const [endedReason, setEndedReason] = useState<string | null>(null);
   const [roomId, setRoomId] = useState<string | null>(null);
@@ -222,7 +225,7 @@ function AppContent() {
       if(cancelled||removedRef.current)return;
       removedRef.current=true;setSessionRemoved(true);setSessionStatus('ready');
       if(reconnectTimer)clearTimeout(reconnectTimer);
-      pendingQueueModeRef.current=null;matchStatusRef.current='idle';
+      pendingQueueModeRef.current=null;matchStatusRef.current='idle';setProState(null);
       setProfile(null);setFeedbackPrompts([]);setFriends([]);setFriendTyping({});setSelectedFriendshipId(null);setUnreadFriends({});setFriendSendErrors({});seenFriendMessages.current.clear();setMessagesByFriendship({});setMessages([]);setBlockedNotices([]);
       setBlockedNoticesByFriendship({});setMatchStatus('idle');setRoomId(null);setPeer(null);
       setActiveRoomCall(null);setActiveFriendCall(null);setIncomingCall(null);setOutgoingRoomCall(null);setOutgoingFriendCall(null);setIncomingRoomCall(null);
@@ -258,7 +261,7 @@ function AppContent() {
         };
 
         ws.onmessage = (event) => {
-          if(removedRef.current)return;
+          if(removedRef.current||wsRef.current!==ws)return;
           try {
             const data = JSON.parse(event.data as string) as Record<string, unknown>;
             const type = String(data.type || '');
@@ -281,6 +284,7 @@ function AppContent() {
               setProfile(updated);
               setSuspensionBanner(updated.banned ? updated.banReason || 'Your visitor session is suspended.' : null);
               if(updated.banned || (!updated.verified && !updated.provisionalChatAllowed) || updated.trustScore < 40) { setActiveRoomCall(null); setActiveFriendCall(null); }
+              if(!hasTextAccess(updated)||!updated.textReviewConsentAccepted) setProState(null);
               if(!hasTextAccess(updated)) {
                 pendingQueueModeRef.current=null;
                 setMatchStatus('idle');setRoomId(null);setPeer(null);setFriends([]);setFriendTyping({});setSelectedFriendshipId(null);setUnreadFriends({});setFriendSendErrors({});seenFriendMessages.current.clear();setMessages([]);setMessagesByFriendship({});setIncomingCall(null);setOutgoingRoomCall(null);setOutgoingFriendCall(null);setIncomingRoomCall(null);
@@ -311,10 +315,20 @@ function AppContent() {
                 setFriends(prev=>prev.map(f=>f.visitorId===id ? {...f,...experience,displayHandle:name,...(gender?{gender}:{}),...(country?{country}:{}),...(Array.isArray(data.badges)?{badges:data.badges as import('../shared/control').PublicBadge[]}:{})} : f));
               }
             } else if (type === 'queue:waiting') {
-              setWsError(null);
+              setWsError(null);matchStatusRef.current='waiting';setProState(null);
+              // The server has left the previous room. Clear its ID synchronously
+              // so a fast next human match or Pro session cannot be dropped.
+              currentFriendView.current.roomId=null;setRoomId(null);setPeer(null);setMessages([]);setPeerTyping(false);
               setMatchStatus('waiting');
             } else if (type === 'queue:left') {
-              setMatchStatus('idle');
+              matchStatusRef.current='idle';setProState(null);setMatchStatus('idle');
+            } else if(type==='pro:state'){
+              const state=data.state as ProSnapshot|undefined;
+              if(state?.sessionId&&matchStatusRef.current==='waiting'&&!currentFriendView.current.roomId)setProState(state);
+            } else if(type==='pro:ended'){
+              setProState(previous=>previous?.sessionId===data.sessionId?null:previous);
+            } else if(type==='pro:error'){
+              setProState(previous=>previous&&previous.sessionId===data.sessionId?{...previous,busy:false,error:String(data.message||'AI companion unavailable.')}:previous);
             } else if (type === 'live-review:state') {
               setLiveReviewEvent({roomId:String(data.roomId),review:(data.review as LiveReviewStatus|null)||null});
             } else if (type === 'room:matched') {
@@ -323,7 +337,7 @@ function AppContent() {
               const matchedRoomId = String(data.roomId);
               if(currentFriendView.current.roomId&&currentFriendView.current.roomId!==matchedRoomId)return;
               if(!currentFriendView.current.roomId&&lastRoomId.current===matchedRoomId)return;
-              lastRoomId.current=matchedRoomId;
+              lastRoomId.current=matchedRoomId;setProState(null);matchStatusRef.current='matched';
               const matchedMode = (data.mode as ChatMode) || 'text';
               const matchedInitiator = Boolean(data.initiator);
               setWsError(null);
@@ -395,6 +409,7 @@ function AppContent() {
             } else if(type==='safety:warning'){
               setNoticeUpdate(n=>n+1);
             } else if (type === 'safety:terminated') {
+              setProState(null);
               setSuspensionBanner(String(data.reason || 'Access suspended by safety moderation.'));
               setMatchStatus('ended');
               setEndedReason('safety');
@@ -542,7 +557,7 @@ function AppContent() {
         ws.onclose = (event) => {
           if(event.code===1008&&event.reason==="Account deleted"){handleRemoved("Your visitor account was removed by an administrator.");return;}
           if (!cancelled&&!removedRef.current) {
-            setWsConnected(false); setActiveRoomCall(null); setActiveFriendCall(null); setIncomingCall(null); setOutgoingRoomCall(null); setOutgoingFriendCall(null); setIncomingRoomCall(null);
+            setWsConnected(false);setProState(null); setActiveRoomCall(null); setActiveFriendCall(null); setIncomingCall(null); setOutgoingRoomCall(null); setOutgoingFriendCall(null); setIncomingRoomCall(null);
             reconnectTimer = setTimeout(() => void connectSocket(), 2500);
           }
         };
@@ -637,6 +652,9 @@ function AppContent() {
     if((target==='friends'||target==='chat'||target==='verify')&&!profile)return;
     if(profile?.banned&&target!=='landing')return;
     if ((target === 'friends'||target==='chat') && (!profile||!hasTextAccess(profile))) target = 'verify';
+    if(target!=='chat'&&matchStatusRef.current==='waiting'){
+      pendingQueueModeRef.current=null;matchStatusRef.current='idle';setProState(null);setMatchStatus('idle');sendWs({type:'queue:leave'});
+    }
     setView(target);
     const nextPath = '/';
     if (window.location.pathname !== nextPath) {
@@ -793,7 +811,11 @@ function AppContent() {
       {privacyOpen&&view!=='landing'&&view!=='admin'&&profile?.textReviewConsentAccepted&&<AuditPolicyStatus onClose={()=>setPrivacyOpen(false)} onWithdraw={p=>{setPrivacyOpen(false);pendingQueueModeRef.current=null;setProfile(p);}}/>}
       {view === 'chat' && profile && (
         hasTextAccess(profile) ? (
-          !profile.textReviewConsentAccepted ? <AuditConsent onAccepted={setProfile} onDecline={()=>handleNavigate('landing')}/> : <ConversationWorkspace
+          !profile.textReviewConsentAccepted ? <AuditConsent onAccepted={setProfile} onDecline={()=>handleNavigate('landing')}/> : proState&&matchStatus==='waiting' ? <VibeMateProPanel
+            key={proState.sessionId} state={proState} connected={wsConnected}
+            onSend={text=>sendWs({type:'pro:chat',sessionId:proState.sessionId,text})}
+            onEnd={()=>{pendingQueueModeRef.current=null;matchStatusRef.current='idle';setProState(null);setMatchStatus('idle');sendWs({type:'queue:leave'});}}
+          /> : <ConversationWorkspace
             profile={profile}
             wsConnected={wsConnected}
             onlineCount={onlineCount}
