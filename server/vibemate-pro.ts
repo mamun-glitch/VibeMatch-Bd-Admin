@@ -1,4 +1,5 @@
 import {randomInt,randomUUID} from 'node:crypto';
+import {setTimeout as delay} from 'node:timers/promises';
 import {VibePlay,GameError} from './vibeplay';
 import {GAME_NAMES,LUDO_FINISH,LUDO_SAFE,type GameAction,type GameKind,type GameView,type Pick} from '../shared/vibeplay';
 import type {ProSnapshot,ProPersona,ProMessage,ProHealth} from '../shared/vibemate-pro';
@@ -75,7 +76,7 @@ export class VibeMatePro{
    // Common chat does not invoke the model. This keeps greetings quick even
    // on CPU-only hosts, while complex questions still use local inference.
    const instant=instantProReply(text,s.language,s.persona,lastReply);
-   let answer=instant??proFallback(s.language,true);
+   let answer=instant??proFallback(s.language,true,lastReply);
    let generated=false;
    if(instant===null&&!this.generating){
     this.generating=true;
@@ -85,7 +86,10 @@ export class VibeMatePro{
    const outputAllowed=await this.o.moderate(answer,s.recentOutput,id,'output');
    if(!this.valid(s))return;
    if(!outputAllowed)answer=proSafeRedirect(s.language);
-   else if(generated&&!usableProReply(answer,proInferenceLanguage(s.language)))answer=proFallback(s.language,false);
+   else if(generated&&!usableProReply(answer,proInferenceLanguage(s.language)))answer=proFallback(s.language,false,lastReply);
+   // Briefly pace instant messages for readability. The interface still
+   // identifies the companion as automated. Cancel immediately on handoff.
+   if(!generated){await delay(Math.min(1800,800+answer.length*12),undefined,{signal:s.abort.signal});if(!this.valid(s))return;}
    s.recentOutput=[...s.recentOutput,answer].slice(-10);this.append(s,'assistant',answer);
   }catch{if(this.valid(s))s.error='AI companion is temporarily unavailable. Try a game.';}
   finally{s.busy=false;this.publish(s);}

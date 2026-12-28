@@ -44,7 +44,7 @@ const replies:Record<Exclude<Intent,'gender'|'language'>,Replies>={
  greeting:{banglish:['Hey! Ki obostha? 😊','Hey! Kemon aso?'],bangla:['হেই! কী অবস্থা? 😊','হ্যালো! কেমন আছো?'],english:['Hey! 😊 How are you?','Hey! How’s it going?']},
  how:{banglish:['Valo achi, tumi? 😊','Beshi kharap na 😄 Tmr ki obostha?'],bangla:['ভালো আছি, তুমি কেমন আছো? 😊','ভালোই আছি। তোমার কী খবর?'],english:['Doing well! How about you?','Pretty good! What about you?']},
  fine:{banglish:['Nice! Ajke ki niye busy chile?','Amio valo! 😄'],bangla:['ভালো শুনে খুশি হলাম! আজ কী করলে?','আমিও ভালো! 😄'],english:['Glad to hear it! What have you been up to?','I’m good too! 😄']},
- doing:{banglish:['Tomar sathe chat kortesi 😄 Tumi ki korcho?','Ei to, tomar kotha shuntesi!'],bangla:['তোমার সাথেই তো কথা বলছি 😄 তুমি কী করছো?','তোমার কথা শুনছি!'],english:['Chatting with you, of course 😄 What about you?','Just here chatting with you!']},
+ doing:{banglish:['Ei to, adda dicchi 😄 Tumi?','Ei to, tomar kotha shuntesi.'],bangla:['তোমার সাথেই তো কথা বলছি 😄 তুমি কী করছো?','তোমার কথা শুনছি!'],english:['Chatting with you, of course 😄 What about you?','Just here chatting with you!']},
  sad:{banglish:['Ahh, ki hoise? Bolte chaile ami shunbo.','Mon kharap keno? Chaile amar sathe share korte paro.'],bangla:['আহা, কী হয়েছে? বলতে চাইলে আমি শুনব।','মন খারাপ কেন? চাইলে কথা বলতে পারো।'],english:['Oh, I’m sorry you’re feeling down. Want to talk about it?','I’m here to listen if you feel like talking.']},
  bored:{banglish:['Cholo game kheli! Ludo naki Tic Tac Toe?','Asho kichu niye adda dei 😄'],bangla:['চলো গেম খেলি! লুডু নাকি টিক ট্যাক টো?','চলো মজার কিছু নিয়ে আড্ডা দিই।'],english:['Want to play a game? Ludo or Tic Tac Toe?','Let’s chat about something fun 😄']},
  thanks:{banglish:['Arey, welcome! 😊','Kono bepar na!'],bangla:['স্বাগতম! 😊','কোনো ব্যাপার না!'],english:['Anytime! 😊','No worries!']},
@@ -62,7 +62,18 @@ export function instantProReply(text:string,language:ProLanguage,persona:Persona
  const candidates=replies[i][language];return candidates.find(v=>v!==lastReply)??candidates[0];
 }
 export const proIdle=(lang:ProLanguage)=>({banglish:'Ki niye adda dibo? Chaile game o khelte pari 😄',bangla:'কী নিয়ে আড্ডা দেব? চাইলে গেমও খেলতে পারি 😄',english:'Want to chat or play a game? 😄'}[lang]);
-export const proFallback=(lang:ProLanguage,unavailable:boolean)=>unavailable?({banglish:'Ektu slow cholche 😅 Chaile game kheli!',bangla:'একটু ধীরগতিতে চলছে 😅 চাইলে গেম খেলি!',english:'I’m a bit slow right now 😅 Want to play a game?'}[lang]):({banglish:'Bujhte ektu problem hocche. Arektu bole dekhba?',bangla:'বুঝতে একটু সমস্যা হচ্ছে। আরেকটু বলবে?',english:'I didn’t quite get that. Could you say a little more?'}[lang]);
+export function proFallback(lang:ProLanguage,unavailable:boolean,lastReply=''):string{
+ const replies:Record<ProLanguage,string[]>=unavailable?{
+  banglish:['Ektu time lagche 😅 Game khelba?','Reply dite ektu deri hocche.'],
+  bangla:['একটু সময় লাগছে 😅 গেম খেলবে?','উত্তর দিতে একটু দেরি হচ্ছে।'],
+  english:['Taking a moment 😅 Want to play a game?','My reply is taking a little longer.']
+ }:{
+  banglish:['Ektu clear kore bolba?','Arekbar bolo, thik bujhlam na.'],
+  bangla:['একটু খুলে বলবে?','আরেকবার বলো, ঠিক বুঝলাম না।'],
+  english:['Could you say a little more?','Not sure I got that. What did you mean?']
+ };
+ return replies[lang].find(reply=>reply!==lastReply)??replies[lang][0];
+}
 export const proSafeRedirect=(lang:ProLanguage)=>({banglish:'Cholo onno kichu niye kotha boli.',bangla:'চলো অন্য কিছু নিয়ে কথা বলি।',english:'Let’s chat about something else.'}[lang]);
 // VPS benchmarks showed the model handles Bengali script much better than
 // Romanized Bengali. Keep instant chat in the chosen language, but use
