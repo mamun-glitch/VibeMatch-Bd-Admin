@@ -22,26 +22,26 @@ await fs.mkdir(path.join(work,'server'));
 // Intentional isolated test double executed with Node; .py is just the expected
 // entrypoint suffix. Production script and classifier remain unchanged.
 await fs.writeFile(path.join(work,'server','selfie_screen.py'),"process.stdin.resume();process.stdin.on('end',()=>console.log('passed'));");
-const child=spawn(process.execPath,['--import',pathToFileURL(path.join(work,'mock-auth.mjs')).href,path.join(root,'server.js')],{cwd:work,env:{...process.env,PORT:String(port),NODE_ENV:'production',ADMIN_ALLOWED_EMAILS:email,VISITOR_SESSION_SECRET:'test-session-secret-123456789',TURNSTILE_SITE_KEY:'test-site',TURNSTILE_SECRET_KEY:'test-secret',DATA_DIR:path.join(work,'data'),LOCAL_SELFIE_SCREEN:'false',LOCAL_SELFIE_PYTHON:process.execPath,VERIFICATION_ASSURANCE_SECRET:'',VERIFICATION_PROVIDER_URL:'',COUNTRY_IP_LOOKUP:'false'},stdio:['ignore','pipe','pipe']});
+const child=spawn(process.execPath,['--import',pathToFileURL(path.join(work,'mock-auth.mjs')).href,path.join(root,'server.js')],{cwd:work,env:{...process.env,PORT:String(port),NODE_ENV:'production',ADMIN_ALLOWED_EMAILS:email,VISITOR_SESSION_SECRET:'test-session-secret-123456789',TURNSTILE_SITE_KEY:'test-site',TURNSTILE_SECRET_KEY:'test-secret',DATA_DIR:path.join(work,'data'),LOCAL_SELFIE_SCREEN:'false',LOCAL_SELFIE_PYTHON:process.execPath,VERIFICATION_ASSURANCE_SECRET:'',VERIFICATION_PROVIDER_URL:'',COUNTRY_IP_LOOKUP:'false',TRUSTED_PROXY_CIDRS:'127.0.0.1/32'},stdio:['ignore','pipe','pipe']});
 let logs='';child.stdout.on('data',d=>logs+=d);child.stderr.on('data',d=>logs+=d);
-async function request(route,{method='GET',body,cookie='',admin=false}={}){
-  const r=await fetch('http://127.0.0.1:'+port+route,{method,headers:{'Content-Type':'application/json','X-Requested-With':'VibeMatch',...(cookie?{Cookie:cookie}:{}),...(admin?{Authorization:'Bearer '+token}:{})},...(body?{body:JSON.stringify(body)}:{})});
+async function request(route,{method='GET',body,cookie='',admin=false,extraHeaders={}}={}){
+  const r=await fetch('http://127.0.0.1:'+port+route,{method,headers:{'Content-Type':'application/json','X-Requested-With':'VibeMatch',...(cookie?{Cookie:cookie}:{}),...(admin?{Authorization:'Bearer '+token}:{}),...extraHeaders},...(body?{body:JSON.stringify(body)}:{})});
   return {status:r.status,data:r.headers.get('content-type')?.includes('application/json')?await r.json():await r.arrayBuffer(),cookie:r.headers.get('set-cookie')?.split(';')[0],retryAfter:r.headers.get('retry-after')};
 }
 
 
 const admin=(route,method='GET',body)=>request('/api/admin/'+route,{method,body,admin:true});
-const boot=()=>request('/api/session/bootstrap',{method:'POST',body:{timezone:'Asia/Dhaka'}});
+const boot=(extraHeaders={})=>request('/api/session/bootstrap',{method:'POST',body:{timezone:'Asia/Dhaka'},extraHeaders});
 const sockets=[];
 const event=(ws,type,predicate=()=>true,ms=22000)=>new Promise((resolve,reject)=>{const timer=setTimeout(()=>{ws.off('message',handler);reject(Error('Timed out: '+type));},ms);function handler(raw){const data=JSON.parse(String(raw));if(data.type===type&&predicate(data)){clearTimeout(timer);ws.off('message',handler);resolve(data);}}ws.on('message',handler);});
 const connect=async(ticket)=>{const ws=new WebSocket('ws://127.0.0.1:'+port+'/ws?ticket='+ticket);sockets.push(ws);await event(ws,'connected');return ws;};
 const send=(ws,data)=>ws.send(JSON.stringify(data));
 try{
  for(let i=0;i<100;i++){try{if((await request('/api/health')).status===200)break;}catch{}await new Promise(r=>setTimeout(r,100));}
- const a=await boot(),b=await boot(),c=await boot();const image='data:image/png;base64,'+Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(180)]).toString('base64');
+ const a=await boot({'X-Forwarded-For':'104.16.1.20','CF-IPCountry':'BD','CF-IPCity':'Dhaka'}),b=await boot(),c=await boot();assert.equal(Object.hasOwn(a.data.profile,'adminArea'),false);assert.equal(Object.hasOwn(a.data.profile.country,'area'),false);const image='data:image/png;base64,'+Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.alloc(180)]).toString('base64');
  async function verify(v,gender){assert.equal((await request('/api/chat/text-review-consent',{method:'POST',cookie:v.cookie,body:{accepted:true,version:'2026-12-21-text-review-v1'}})).status,200);
  const sub=await request('/api/verify/selfie',{method:'POST',cookie:v.cookie,body:{gender,imageDataUrl:image,consentConfirmed:true,retentionConsentConfirmed:true,localScreenConsentConfirmed:false,turnstileToken:'valid'}});assert.equal(sub.status,202);assert.equal((await admin('verifications/'+v.data.profile.visitorId,'PATCH',{requestId:sub.data.profile.verificationRequestId,action:'approve',ageAssuranceConfirmed:true,displayName:gender==='male'?'Test Alpha':'Test Beta',reason:'Test only'})).status,200);}
- await verify(a,'male');await verify(b,'female');
+ await verify(a,'male');await verify(b,'female');const adminVisitor=(await admin('dashboard')).data.visitors.find(v=>v.visitorId===a.data.profile.visitorId);assert.equal(adminVisitor.adminArea.name,'Dhaka');assert.equal((await request('/api/admin/dashboard',{cookie:a.cookie})).status,401);console.log('PASS: verified admin sees coarse estimated area; public bootstrap and nonadmin access do not expose it.');
  assert.equal((await admin('dashboard')).data.config.vibeMateProEnabled,false);
  assert.equal((await request('/api/admin/config',{method:'PATCH',cookie:a.cookie,body:{vibeMateProEnabled:true}})).status,401);
  assert.equal((await admin('config','PATCH',{vibeMateProEnabled:true})).status,200);

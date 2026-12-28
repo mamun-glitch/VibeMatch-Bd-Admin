@@ -22,6 +22,13 @@ export interface CountryInfo {
   source: 'edge-header' | 'geoip' | 'timezone-estimate' | 'unknown';
 }
 
+/** Admin-only coarse network estimate, never a precise address. */
+export interface AdminArea {
+  name: string;
+  source: 'edge-header' | 'geoip';
+  observedAt: string;
+}
+
 export type VerificationMode = 'manual' | 'hybrid' | 'automatic';
 export type SelfieScreen = 'pending' | 'passed' | 'review_required' | 'unavailable';
 export interface VerificationEngineStatus {adminOnline:boolean; screenEnabled:boolean; assuranceConfigured:boolean; providerConnected?:boolean;}
@@ -311,6 +318,7 @@ export interface LiveSpectatorRecord {
   visitorId: string;
   displayHandle: string;
   country: CountryInfo;
+  adminArea?: AdminArea;
   gender: Gender | null;
   verified: boolean;
   currentView: string;
@@ -344,6 +352,7 @@ export interface AdminVisitorRecord {
   displayHandle: string;
   gender: Gender;
   country: CountryInfo;
+  adminArea?: AdminArea;
   verified: boolean;
   trustScore: number;
   hasVerificationPhoto: boolean;

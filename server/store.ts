@@ -15,7 +15,7 @@ import type {
   CallMode,
   CallApplication,
   AdminCallApplication,
-  AdminVisitorRecord,
+  AdminVisitorRecord, AdminArea,
   ContextType,
   CountryInfo,
   CustomModerationRule,
@@ -263,6 +263,22 @@ class DurableStore {
   // Identity and moderation are durable; the visitor-facing admin inbox is not.
   // A fresh bootstrap replaces this visit's message scope, without deleting history.
   private messageSessions=new Map<string,string>();
+  // Admin-only recent coarse network area. No new durable location history.
+  private adminAreas=new Map<string,{area:AdminArea;countryCode:string;expiresAt:number}>();
+  public setAdminArea(id:string,countryCode:string,area?:Pick<AdminArea,'name'|'source'>){
+    this.adminAreas.delete(id);
+    if(!area||this.getVisitor(id)?.country.code!==countryCode)return;
+    const now=Date.now();
+    if(this.adminAreas.size>=5000)this.adminAreas.delete(this.adminAreas.keys().next().value!);
+    this.adminAreas.set(id,{countryCode,area:{...area,observedAt:new Date(now).toISOString()},expiresAt:now+24*60*60_000});
+  }
+  public getAdminArea(id:string):AdminArea|undefined{
+    const record=this.adminAreas.get(id);
+    if(!record)return undefined;
+    if(record.expiresAt<=Date.now()||this.getVisitor(id)?.country.code!==record.countryCode){this.adminAreas.delete(id);return undefined;}
+    return record.area;
+  }
+
   public startVisitorMessageSession(id:string){
     this.messageSessions.set(id,generateId('visitmsg'));
   }
@@ -1514,6 +1530,7 @@ class DurableStore {
       !!existing.bannedUntil||!!existing.verificationHold||existing.warningCount>0||
       existing.violationCount>0||this.recoveryBlocked(visitorId)?'blocked':'removed';
     this.messageSessions.delete(visitorId);
+    this.adminAreas.delete(visitorId);
     delete this.data.visitors[visitorId];delete this.data.manualBadges[visitorId];
     delete this.data.supportMessages[visitorId];
     delete this.data.visitorNotices[visitorId];
@@ -1594,6 +1611,7 @@ class DurableStore {
           displayHandle: v.displayHandle,
           gender: v.gender || 'prefer_not_to_say',
           country: v.country,
+          adminArea: this.getAdminArea(v.visitorId),
           verified: v.verified,
           trustScore: this.getTrustScore(v.visitorId),
           hasVerificationPhoto: this.getVerificationPhotoFile(v.visitorId) !== null,
