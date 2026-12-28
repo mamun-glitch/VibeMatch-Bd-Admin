@@ -104,7 +104,6 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
   const {
     profile,
     wsConnected,
-    onlineCount,
     queueCounts = { text: 0, voice: 0, video: 0 },
     wsError = null,
     selectedMode,
@@ -237,7 +236,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
               className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-[var(--color-brand)]' : 'bg-[var(--color-warn)]'}`}
               aria-hidden="true"
             />
-            {wsConnected ? `${onlineCount} online` : 'Reconnecting…'}
+            {wsConnected ? 'Online Now' : 'Reconnecting…'}
           </span>
         </div>
 
@@ -278,9 +277,6 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
               <p className="mt-2 max-w-md text-sm text-[var(--color-ink-secondary)]">
                 Matching you in <strong>{selectedMode}</strong> mode with {profile.verified?'another verified member.':'verified members only.'}
               </p>
-              <p className="mt-2 text-xs text-[var(--color-ink-muted)] tabular-nums">
-                {onlineCount} online · Queues — Text: {queueCounts.text} · Voice: {queueCounts.voice} · Video: {queueCounts.video}
-              </p>
               {(['text', 'voice', 'video'] as ChatMode[])
                 .filter((m) => m === 'text' && m !== selectedMode && queueCounts[m] > 0)
                 .map((otherMode) => (
@@ -290,7 +286,7 @@ export function ConversationWorkspace(props: ConversationWorkspaceProps) {
                     onClick={() => onJoinQueue(otherMode)}
                     className="mt-4 rounded-lg border border-[var(--color-brand)]/40 bg-[var(--color-brand-soft)] px-4 py-2 text-xs font-medium text-[var(--color-brand)] hover:opacity-90"
                   >
-                    {queueCounts[otherMode]} waiting in {otherMode} — Switch &amp; Match
+                    Switch to {otherMode} &amp; Match
                   </button>
                 ))}
               {!wsConnected && (
