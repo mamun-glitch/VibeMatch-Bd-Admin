@@ -15,7 +15,7 @@ export function VibeMateProPanel({state,connected,onSend,onEnd}:{state:ProSnapsh
     <div className="flex min-w-0 items-center gap-3"><div className="shrink-0 rounded-2xl bg-[var(--color-brand-soft)] p-3 text-[var(--color-brand)]"><Bot size={26}/></div><div><h1 className="text-lg font-bold text-[var(--color-ink)]">VibeMate Pro™</h1><p className="text-xs text-[var(--color-ink-secondary)]">{state.persona==='neutral'?'Neutral':state.persona==='male'?'Male':'Female'}</p></div></div>
     <button type="button" onClick={onEnd} className="flex items-center gap-2 rounded-lg border border-[var(--color-line-strong)] px-3 py-2 text-sm font-semibold text-[var(--color-ink)]"><LogOut size={16}/> End chat</button>
    </header>
-   <div className="border-b border-[var(--color-line)] bg-[var(--color-surface-muted)] px-4 py-2 text-xs text-[var(--color-ink-secondary)]">AI Chat Testing by Team VibeX52 {state.modelState==='offline'?'Local model offline · basic chat and games available.':''}</div>
+   <div className="border-b border-[var(--color-line)] bg-[var(--color-surface-muted)] px-4 py-2 text-xs text-[var(--color-ink-secondary)]">AI Experience · Beta Testing by Team VibeX52 {state.modelState==='offline'?'Local model offline · basic chat and games available.':''}</div>
    <div className="grid gap-0 md:grid-cols-[minmax(0,1fr)_minmax(0,340px)]">
     <section className="min-w-0 md:border-r border-[var(--color-line)]">
      <div role="log" aria-label="VibeMate Pro chat" className="flex h-[390px] max-h-[55dvh] min-h-[220px] flex-col gap-3 overflow-y-auto px-4 py-5">

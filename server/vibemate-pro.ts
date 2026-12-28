@@ -3,7 +3,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {VibePlay,GameError} from './vibeplay';
 import {GAME_NAMES,LUDO_FINISH,LUDO_SAFE,type GameAction,type GameKind,type GameView,type Pick} from '../shared/vibeplay';
 import type {ProSnapshot,ProPersona,ProMessage,ProHealth} from '../shared/vibemate-pro';
-import {chooseProLanguage,instantProReply,proIdle,proFallback,proSafeRedirect,proSystemPrompt,proInferenceLanguage,usableProReply,type ProLanguage} from './pro-conversation';
+import {chooseProLanguage,instantProReply,proIdle,proFallback,proSafeRedirect,proSystemPrompt,proInferenceLanguage,cleanProGeneratedReply,usableProReply,type ProLanguage} from './pro-conversation';
 export const PRO_WAIT_MS=5_000;
 export const PRO_MODEL='gemma3:4b';
 const MODEL_URL='http://127.0.0.1:11434';
@@ -86,7 +86,7 @@ export class VibeMatePro{
    const outputAllowed=await this.o.moderate(answer,s.recentOutput,id,'output');
    if(!this.valid(s))return;
    if(!outputAllowed)answer=proSafeRedirect(s.language);
-   else if(generated&&!usableProReply(answer,proInferenceLanguage(s.language)))answer=proFallback(s.language,false,lastReply);
+   else if(generated){const outputLanguage=proInferenceLanguage(s.language);answer=cleanProGeneratedReply(answer,outputLanguage);if(!usableProReply(answer,outputLanguage))answer=proFallback(s.language,false,lastReply);}
    // Briefly pace instant messages for readability. The interface still
    // identifies the companion as automated. Cancel immediately on handoff.
    if(!generated){await delay(Math.min(1800,800+answer.length*12),undefined,{signal:s.abort.signal});if(!this.valid(s))return;}
