@@ -61,7 +61,7 @@ import {
 } from './server/auth.ts';
 import { turnConfigured, getTurnCredentials, revokeTurnCredentials } from './server/turn.ts';
 import { turnBudgetStatus, refreshTurnBudget } from './server/turn-budget.ts';
-import { detectCountryFromRequest, visitorNetworkIp, UNKNOWN_COUNTRY } from './server/geo.ts';
+import { detectVisitorNetworkPlace, visitorNetworkIp, UNKNOWN_COUNTRY } from './server/geo.ts';
 import { evaluateMessageSafety } from './server/moderation.ts';
 import { generateId, store, type StoredVisitor } from './server/store.ts';
 
@@ -281,6 +281,7 @@ function buildLivePresenceSnapshot() {
         visitorId: id,
         displayHandle: visitor.displayHandle,
         country: visitor.country,
+        adminArea: store.getAdminArea(id),
         gender: visitor.gender,
         verified: visitor.verified,
         currentView: meta.currentView,
@@ -851,12 +852,13 @@ async function startServer() {
     const schema = z.object({ timezone: z.string().max(80).optional() });
     const parsed = schema.safeParse(req.body || {});
     const tz = parsed.success ? parsed.data.timezone : undefined;
-    const country = await detectCountryFromRequest(req, tz);
+    const {country,area} = await detectVisitorNetworkPlace(req, tz);
     const formerId=extractVisitorIdFromRequest(req);
     if((!formerId||store.canRecoverRemovedVisitor(formerId))&&(store.getConfig().newEntryDisabled||platformClosed(store.getConfig()))){res.status(503).json({error:'New entry is temporarily paused.'});return;}
     const formerCountry=formerId?store.getVisitor(formerId)?.country:undefined;
     const visitor = getOrResolveVisitor(req, res, country);
     if(!visitor){res.status(410).json({code:"VISITOR_REMOVED",error:"Your visitor account was removed by an administrator."});return;}
+    store.setAdminArea(visitor.visitorId,country.code,area);
     if(formerCountry&&(formerCountry.code!==visitor.country.code||formerCountry.source!==visitor.country.source))publishDisplayName(visitor);
     // Each successful page bootstrap starts a clean visitor-facing admin inbox.
     // This does not change the visitor ID, verification, restrictions or admin history.

@@ -509,7 +509,8 @@ export function AdminDashboard() {
       (!search.trim() ||
         v.displayHandle.toLowerCase().includes(search.toLowerCase()) ||
         v.visitorId.toLowerCase().includes(search.toLowerCase()) ||
-        v.country.name.toLowerCase().includes(search.toLowerCase()))
+        v.country.name.toLowerCase().includes(search.toLowerCase()) ||
+        !!v.adminArea?.name.toLowerCase().includes(search.toLowerCase()))
   );
 
   const filteredSpectators = (data?.spectators || []).filter((s) => {
@@ -519,6 +520,7 @@ export function AdminDashboard() {
       s.displayHandle.toLowerCase().includes(q) ||
       s.visitorId.toLowerCase().includes(q) ||
       s.country.name.toLowerCase().includes(q) ||
+      !!s.adminArea?.name.toLowerCase().includes(q) ||
       formatViewLabel(s.currentView).toLowerCase().includes(q)
     );
   });
@@ -709,6 +711,7 @@ export function AdminDashboard() {
                             </td>
                             <td className="px-4 py-3 whitespace-nowrap text-[var(--color-ink-secondary)]">
                               {s.country.flag} {s.country.name}{s.country.source==='timezone-estimate'?' (estimated)':''}
+                                {s.adminArea?<p className="text-xs text-[var(--color-ink-muted)]">{s.adminArea.name} (estimated)</p>:<p className="text-xs text-[var(--color-ink-muted)]">Area unavailable</p>}
                             </td>
                             <td className="px-4 py-3 whitespace-nowrap text-[var(--color-ink-secondary)]">
                               {s.deviceType}
@@ -870,6 +873,7 @@ export function AdminDashboard() {
                               </td>
                               <td className="px-4 py-3 text-[var(--color-ink-secondary)]">
                                 {v.country.flag} {v.country.name}{v.country.source==='timezone-estimate'?' (estimated)':''}
+                                {v.adminArea?<p className="text-xs text-[var(--color-ink-muted)]">{v.adminArea.name} (estimated)</p>:<p className="text-xs text-[var(--color-ink-muted)]">Area unavailable</p>}
                               </td>
                               <td className="px-4 py-3 whitespace-nowrap">
                                 <span
